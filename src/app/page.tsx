@@ -175,16 +175,15 @@ function calcIRRF(b: number, inss: number): number {
   }
   return 0;
 }
-// Retorna o salário bruto vigente para uma data (considera histórico)
+// Retorna o salário bruto vigente para uma data (considera histórico de reajustes)
+// config.salarioBruto = valor-base (o primeiro salário, ex. na admissão)
+// config.salarioHistorico = reajustes em ordem cronológica, cada um com a data a partir da qual passou a valer
 function salarioBrutoNaData(config: Config, data: string): number {
   const hist = (config.salarioHistorico || []).slice().sort((a,b)=>a.dataInicio.localeCompare(b.dataInicio));
   let valor = Number(config.salarioBruto) || 0;
-  // O campo salarioBruto sempre é o atual; histórico guarda os anteriores
   for (const h of hist) {
-    if (h.dataInicio <= data) valor = Number(h.valor) || 0;
+    if (h.dataInicio && h.dataInicio <= data) valor = Number(h.valor) || 0;
   }
-  // se há entrada no histórico posterior, o salarioBruto atual se aplica
-  // Na prática: histórico ordenado, o último <= data prevalece
   return valor;
 }
 
@@ -349,7 +348,7 @@ function totalDescontosFixos(config: Config): number {
     + (Number(config.descontoOutros)||0);
 }
 function salarioLiquido(config: Config): number {
-  const bruto = Number(config.salarioBruto)||0;
+  const bruto = salarioBrutoNaData(config, hojeStr());
   const inss = calcINSS(bruto);
   const irrf = calcIRRF(bruto,inss);
   return bruto - inss - irrf - totalDescontosFixos(config);
@@ -899,7 +898,7 @@ function TelaInicio({ config, registros, setRegistros, dark, abrirRelatorioPerio
 
   const feriados = getFeriados(calAno);
   const hoje = hojeStr();
-  const bruto = Number(config.salarioBruto)||0;
+  const bruto = salarioBrutoNaData(config, hoje);
   const inss = calcINSS(bruto);
   const irrf = calcIRRF(bruto,inss);
   const liquido = salarioLiquido(config);
@@ -1295,7 +1294,7 @@ function TelaFinanceiro({ config, registros, financeiro, setFinanceiro, periodos
   const [filtroInicio, setFiltroInicio] = useState("");
   const [filtroFim, setFiltroFim] = useState("");
 
-  const bruto=Number(config.salarioBruto)||0;
+  const bruto=salarioBrutoNaData(config, hojeStr());
   const inss=calcINSS(bruto), irrf=calcIRRF(bruto,inss), liquido=salarioLiquido(config);
   const rec=financeiro.recebimentos||[];
   const recFiltrados = rec.filter(r=>entreDatas(r.dataRecebimento || `${r.competencia}-01`, filtroInicio, filtroFim));
@@ -1322,7 +1321,7 @@ function TelaFinanceiro({ config, registros, financeiro, setFinanceiro, periodos
       tipo,
       dataRecebimento: hoje,
       competencia: comp,
-      salario: config.salarioBruto || "",
+      salario: bruto ? String(bruto) : "",
       inss: inssAuto,
       irrf: irrfAuto,
       vt: config.descontoVT || "",
@@ -1332,6 +1331,7 @@ function TelaFinanceiro({ config, registros, financeiro, setFinanceiro, periodos
       planoOdonto: config.descontoPlanoOdonto || "",
       outros: config.descontoOutros || "",
       outrosObs: config.descontoOutrosObs || "",
+      adiantamento: hint || "",
     });
     setEditId(null);
     setShowForm(true);
@@ -1788,8 +1788,8 @@ function TelaFinanceiro({ config, registros, financeiro, setFinanceiro, periodos
                     className={`bg-slate-800/50 border border-slate-700 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-blue-500 transition-all
                       ${form.adiantamento?"text-white":"text-slate-500"}`}
                   />
-                  {adiantHint && !form.adiantamento && (
-                    <span className="text-xs text-slate-500">💡 Último adiantamento registrado: R$ {Number(adiantHint).toLocaleString("pt-BR",{minimumFractionDigits:2})}</span>
+                  {adiantHint && (
+                    <span className="text-xs text-slate-500">💡 Preenchido automaticamente com o último adiantamento da competência (R$ {Number(adiantHint).toLocaleString("pt-BR",{minimumFractionDigits:2})}). Ajuste ou apague se necessário.</span>
                   )}
                 </div>
               )}
@@ -2309,7 +2309,7 @@ function TelaDecimoTerceiro({ config, dark }: { config: Config; dark: boolean })
   }
 
   const meses = mesesTrabalhados(anoAtual);
-  const bruto = Number(config.salarioBruto)||0;
+  const bruto = salarioBrutoNaData(config, hojeStr());
   const decimoBruto = bruto * meses / 12;
   const decimoInss = calcINSS(decimoBruto);
   const decimoIrrf = calcIRRF(decimoBruto, decimoInss);
@@ -2485,7 +2485,7 @@ function TelaFerias({ config, ferias, setFerias, dark }: {
   }
   const diasTirados=(ferias.historico||[]).reduce((a,f)=>a+Math.round((new Date(f.fim).getTime()-new Date(f.inicio).getTime())/(1000*60*60*24))+1,0);
   const diasDisp=Math.max(0,diasAdq-diasTirados);
-  const bruto=Number(config.salarioBruto)||0;
+  const bruto=salarioBrutoNaData(config, hojeStr());
   const inss=calcINSS(bruto), irrf=calcIRRF(bruto,inss), liq=salarioLiquido(config);
   const valorFerias=liq+(liq/3);
   const valorRecebido=(ferias.historico||[]).reduce((acc,f)=>acc+(Number(f.valorRecebido)||0),0);
@@ -2730,7 +2730,7 @@ function TelaConfig({ config, setConfig, dark, setDark }: {
               <Inp label="Empresa" value={rascunho.empresa} onChange={v=>upd("empresa",v)}/>
               <Inp label="Cargo" value={rascunho.cargo} onChange={v=>upd("cargo",v)}/>
               <Inp label="Data de admissão" type="date" value={rascunho.admissao} onChange={v=>upd("admissao",v)}/>
-              <Inp label="Salário bruto (R$)" type="number" value={rascunho.salarioBruto} onChange={v=>upd("salarioBruto",v)}/>
+              <Inp label="Salário bruto inicial (R$)" type="number" value={rascunho.salarioBruto} onChange={v=>upd("salarioBruto",v)} hint="Valor-base. Se já houver reajustes no histórico com data até hoje, eles prevalecem sobre este valor nos cálculos."/>
               <div className="grid grid-cols-2 gap-3">
                 <Inp label="Dia pagamento" type="number" value={rascunho.pagamentoDia} onChange={v=>upd("pagamentoDia",Number(v))}/>
                 <Inp label="Dia adiantamento" type="number" value={rascunho.adiantamentoDia} onChange={v=>upd("adiantamentoDia",Number(v))}/>
@@ -2751,7 +2751,7 @@ function TelaConfig({ config, setConfig, dark, setDark }: {
                 <Campo label="Empresa" value={config.empresa}/>
                 <Campo label="Cargo" value={config.cargo}/>
                 <Campo label="Admissão" value={formatarData(config.admissao)}/>
-                <Campo label="Salário Bruto" value={config.salarioBruto?`R$ ${Number(config.salarioBruto).toLocaleString("pt-BR",{minimumFractionDigits:2})}`:""}/>
+                <Campo label="Salário Bruto (vigente)" value={(()=>{const v=salarioBrutoNaData(config,hojeStr());return v?`R$ ${v.toLocaleString("pt-BR",{minimumFractionDigits:2})}`:"";})()}/>
                 <Campo label="Dia Pagamento" value={config.pagamentoDia?`Dia ${config.pagamentoDia}`:""}/>
                 <Campo label="Dia Adiantamento" value={config.adiantamentoDia?`Dia ${config.adiantamentoDia}`:""}/>
                 <Campo label="Adicional HE" value={`${config.adicionalHE}%`}/>
@@ -2800,7 +2800,7 @@ function TelaConfig({ config, setConfig, dark, setDark }: {
                   <h3 className={`font-bold text-lg ${dark?"text-white":"text-slate-800"}`}>Registrar Reajuste</h3>
                   <button onClick={()=>setShowHistSalario(false)} className="text-slate-400 hover:text-white"><Ic n="x" size={20}/></button>
                 </div>
-                <p className="text-xs text-slate-400">Registre o salário que era vigente antes do atual. Isso permite cálculos retroativos corretos.</p>
+                <p className="text-xs text-slate-400">Registre o novo salário e a data a partir da qual ele passa a valer. A partir dessa data, os cálculos e novos pagamentos usarão automaticamente esse valor.</p>
                 <div className="grid grid-cols-2 gap-3">
                   <Inp label="Válido a partir de" type="date" value={formHist.dataInicio} onChange={v=>setFormHist(p=>({...p,dataInicio:v}))}/>
                   <Inp label="Salário bruto (R$)" type="number" value={formHist.valor} onChange={v=>setFormHist(p=>({...p,valor:v}))}/>
