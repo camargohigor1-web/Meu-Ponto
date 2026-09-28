@@ -135,6 +135,11 @@ const DIAS_SEMANA = ["Dom","Seg","Ter","Qua","Qui","Sex","Sáb"];
 const MESES = ["Janeiro","Fevereiro","Março","Abril","Maio","Junho","Julho","Agosto","Setembro","Outubro","Novembro","Dezembro"];
 const MESES_CURTOS = ["Jan","Fev","Mar","Abr","Mai","Jun","Jul","Ago","Set","Out","Nov","Dez"];
 const NOMES_BATIDAS = ["Entrada","Saída Almoço","Volta Almoço","Saída"];
+function nomeBatida(i: number, estendido = false): string {
+  if (!estendido && i < NOMES_BATIDAS.length) return NOMES_BATIDAS[i];
+  if (i === 0) return "Entrada";
+  return i % 2 === 0 ? "Retorno" : "Saída";
+}
 
 const DEFAULT_CONFIG: Config = {
   nome: "", empresa: "", cargo: "", admissao: "", salarioBruto: "",
@@ -231,6 +236,20 @@ interface ExtrasDia {
   negativo: number; saldo: number; saldoBruto: number;
 }
 function calcExtrasDia(batidas: (string|null)[], config: Config): ExtrasDia | null {
+  // Registros antigos mantêm o cálculo original das quatro marcações.
+  // Com marcações adicionais, calcula o tempo efetivamente trabalhado em cada par.
+  if (batidas.length > 4) {
+    if (batidas.some(b => !b) || batidas.length % 2 !== 0) return null;
+    let trabalhado = 0;
+    for (let i = 0; i < batidas.length; i += 2) {
+      trabalhado += Math.max(0, parseHHMM(batidas[i + 1]!) - parseHHMM(batidas[i]!));
+    }
+    const saldoBruto = trabalhado - minutosPrevistos(config);
+    const tol = getTolerancias(config);
+    const negativo = saldoBruto < -tol.dia ? saldoBruto : 0;
+    const extraTotal = saldoBruto > tol.dia ? saldoBruto : 0;
+    return { extraAntes: 0, extraDepois: extraTotal, extraTotal, negativo, saldo: extraTotal + negativo, saldoBruto };
+  }
   const [e, sa, va, s] = batidas;
   if (!e || !sa || !va || !s) return null;
   const tol = getTolerancias(config);
@@ -577,6 +596,8 @@ function TelaPonto({ config, registros, setRegistros, periodos, dark }: {
   const voltaAlmocoPrevista = reg.batidas[1] ? minToHHMM(parseHHMM(reg.batidas[1]) + config.almocoDuracao).replace("+","") : "";
   const padroes = [config.escala.entrada, config.escala.saidaAlmoco, voltaAlmocoPrevista, config.escala.saida];
   const proxIdx = reg.batidas.findIndex(b=>!b);
+  const podeRegistrarExtra = proxIdx < 0 && reg.batidas.length >= 4;
+  const indiceProximaBatida = podeRegistrarExtra ? reg.batidas.length : proxIdx;
   const saldo = calcSaldo(batidasEfetivas(reg), config);
   const podeBater = ehHoje && (modoEdicao || ehHoje);
   const podeEditar = modoEdicao || ehHoje;
@@ -588,10 +609,10 @@ function TelaPonto({ config, registros, setRegistros, periodos, dark }: {
   function salvar(novo: RegistroDia) { setRegistros(prev=>({...prev,[diaAtual]:novo})); }
 
   function bater() {
-    if (!hora || proxIdx < 0) return;
+    if (!hora || (proxIdx < 0 && !podeRegistrarExtra)) return;
     const h = String(hora.getHours()).padStart(2,"0");
     const m = String(hora.getMinutes()).padStart(2,"0");
-    const novas = [...reg.batidas]; novas[proxIdx] = `${h}:${m}`;
+    const novas = [...reg.batidas]; novas[indiceProximaBatida] = `${h}:${m}`;
     salvar({...reg, batidas: novas});
     setPulso(true); setTimeout(()=>setPulso(false),600);
   }
@@ -718,20 +739,20 @@ function TelaPonto({ config, registros, setRegistros, periodos, dark }: {
       {/* Botão principal de bater ponto */}
       {ehHoje && (
         <Card cls={`p-6 text-center border-slate-700/50 ${dark?"bg-slate-800/50":"bg-white border-slate-200"}`}>
-          {proxIdx >= 0 ? (
+          {proxIdx >= 0 || podeRegistrarExtra ? (
             <>
               <p className="text-xs text-slate-400 mb-1 uppercase tracking-widest">Próximo registro</p>
-              <p className={`text-lg font-bold mb-3 ${dark?"text-white":"text-slate-800"}`}>{NOMES_BATIDAS[proxIdx]}</p>
+              <p className={`text-lg font-bold mb-3 ${dark?"text-white":"text-slate-800"}`}>{nomeBatida(indiceProximaBatida)}</p>
               {/* Autocomplete de horário padrão */}
-              {padroes[proxIdx] && (
+              {padroes[indiceProximaBatida] && (
                 <button
                   onClick={()=>{
-                    const novas=[...reg.batidas]; novas[proxIdx]=padroes[proxIdx];
-                    salvar({...reg,batidas:novas,editado:[...reg.editado.map((e,i)=>i===proxIdx?true:e)]});
+                    const novas=[...reg.batidas]; novas[indiceProximaBatida]=padroes[indiceProximaBatida];
+                    salvar({...reg,batidas:novas,editado:[...reg.editado.map((e,i)=>i===indiceProximaBatida?true:e)]});
                     setPulso(true); setTimeout(()=>setPulso(false),600);
                   }}
                   className="mb-4 mx-auto flex items-center gap-2 px-4 py-1.5 rounded-full bg-slate-700/60 border border-slate-600 text-xs text-slate-300 hover:bg-blue-600/30 hover:border-blue-500 hover:text-white transition-all">
-                  <Ic n="clock" size={12}/> Usar horário padrão · {padroes[proxIdx]}
+                  <Ic n="clock" size={12}/> Usar horário padrão · {padroes[indiceProximaBatida]}
                 </button>
               )}
               <button onClick={bater}
@@ -789,10 +810,10 @@ function TelaPonto({ config, registros, setRegistros, periodos, dark }: {
             <span className={`font-mono font-bold text-sm ${saldo>=0?"text-emerald-400":"text-red-400"}`}>{minToHHMM(saldo)}</span>
           )}
         </div>
-        {NOMES_BATIDAS.map((nome,i) => {
-          const batida = reg.batidas[i];
+        {reg.batidas.map((batida,i) => {
+          const nome = nomeBatida(i, reg.batidas.length > 4);
           const padrao = padroes[i];
-          const diff = batida && i !== 1 && i !== 2 ? parseHHMM(batida)-parseHHMM(padrao) : null;
+          const diff = batida && padrao && i !== 1 && i !== 2 ? parseHHMM(batida)-parseHHMM(padrao) : null;
           return (
             <div key={i} className={`flex items-center px-4 py-3 ${dark?"border-b border-slate-700/30 last:border-0":"border-b border-slate-100 last:border-0"}`}>
               <div className="flex-1">
@@ -858,7 +879,7 @@ function TelaPonto({ config, registros, setRegistros, periodos, dark }: {
       {editIdx!==null && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
           <div className={`w-full max-w-xs rounded-2xl p-6 space-y-4 ${dark?"bg-slate-800 border border-slate-700":"bg-white"}`}>
-            <h3 className={`font-bold ${dark?"text-white":"text-slate-800"}`}>Editar {NOMES_BATIDAS[editIdx]}</h3>
+            <h3 className={`font-bold ${dark?"text-white":"text-slate-800"}`}>Editar {nomeBatida(editIdx, reg.batidas.length > 4)}</h3>
             <Inp label="Horário" type="time" value={editVal} onChange={setEditVal}/>
             <div className="flex gap-3">
               <Btn onClick={salvarEdicao} cls="flex-1">Salvar</Btn>
@@ -1110,13 +1131,14 @@ function TelaInicio({ config, registros, setRegistros, dark, abrirRelatorioPerio
                       <div className="space-y-3">
                         {/* Batidas */}
                         <div className="grid grid-cols-2 gap-2">
-                          {NOMES_BATIDAS.map((nome,i)=>(
+                          {(r?.batidas || []).map((_,i)=>(
+                            (nome =>
                             <div key={i} className={`p-3 rounded-xl ${dark?"bg-slate-700/50":"bg-slate-100"}`}>
                               <p className="text-xs text-slate-400 mb-1">{nome}</p>
                               <p className={`font-mono font-bold text-sm ${r?.batidas[i]?(dark?"text-blue-300":"text-blue-600"):"text-slate-500"}`}>
                                 {r?.batidas[i]||"--:--"}
                               </p>
-                            </div>
+                            </div>)(nomeBatida(i, (r?.batidas.length||0) > 4))
                           ))}
                         </div>
                         {/* Saldo */}
@@ -1161,7 +1183,8 @@ function TelaInicio({ config, registros, setRegistros, dark, abrirRelatorioPerio
                   <p className="text-xs text-slate-400 font-medium uppercase tracking-wide">Editando marcações</p>
                   {/* Batidas */}
                   <div className="space-y-2">
-                    {NOMES_BATIDAS.map((nome,i)=>(
+                    {regEdicao.batidas.map((_,i)=>(
+                      (nome =>
                       <div key={i} className={`flex items-center justify-between p-3 rounded-xl ${dark?"bg-slate-700/40":"bg-slate-100"}`}>
                         <div>
                           <p className={`text-sm font-medium ${dark?"text-white":"text-slate-700"}`}>{nome}</p>
@@ -1183,9 +1206,13 @@ function TelaInicio({ config, registros, setRegistros, dark, abrirRelatorioPerio
                             </button>
                           )}
                         </div>
-                      </div>
+                      </div>)(nomeBatida(i, regEdicao.batidas.length > 4))
                     ))}
                   </div>
+                  <button onClick={()=>setRegEdicao(p=>({...p,batidas:[...p.batidas,null],editado:[...p.editado,false]}))}
+                    className="w-full rounded-lg border border-dashed border-slate-600 px-3 py-2 text-xs text-slate-400 hover:border-blue-500 hover:text-blue-300 transition-colors">
+                    + Adicionar marcação
+                  </button>
                   {/* Ausência */}
                   <Sel label="Ausência" value={regEdicao.ausencia||""}
                     onChange={v=>setRegEdicao(p=>({...p,ausencia:v}))}
@@ -1227,7 +1254,7 @@ function TelaInicio({ config, registros, setRegistros, dark, abrirRelatorioPerio
         <div className="fixed inset-0 z-[60] bg-black/70 flex items-center justify-center p-4">
           <div className={`w-full max-w-xs rounded-2xl p-6 space-y-4 ${dark?"bg-slate-800 border border-slate-700":"bg-white"}`}>
             <h3 className={`font-bold ${dark?"text-white":"text-slate-800"}`}>
-              {NOMES_BATIDAS[editBatidaIdx]}
+              {nomeBatida(editBatidaIdx, regEdicao.batidas.length > 4)}
             </h3>
             <Inp label="Horário" type="time" value={editBatidaVal} onChange={setEditBatidaVal}/>
             <div className="flex gap-3">
@@ -1978,8 +2005,9 @@ function TelaRelatorio({ config, registros, setRegistros, periodos, setPeriodos,
     dias.forEach((dia, idx) => {
       const r = registros[dia];
       if (!r) return;
-      const [b0,b1,b2,b3] = batidasEfetivas(r);
-      const ex = calcExtrasDia([b0,b1,b2,b3], config);
+      const efetivas = batidasEfetivas(r);
+      const [b0,b1,b2,b3] = efetivas;
+      const ex = calcExtrasDia(efetivas, config);
       if (ex !== null) { diasComPonto++; totalAntes+=ex.extraAntes; totalDepois+=ex.extraDepois; totalNeg+=ex.negativo; }
       if (r.ausencia==="falta") faltas++;
       const dObj = strParaData(dia);
@@ -2003,7 +2031,9 @@ function TelaRelatorio({ config, registros, setRegistros, periodos, setPeriodos,
       doc.setFont("helvetica","bold");
       doc.text(ex ? minToHHMM(ex.extraTotal).replace("+","") : "—", cols[8], y);
       doc.setFont("helvetica","normal"); doc.setTextColor(30,30,30);
-      if (r.observacao) doc.text(r.observacao, cols[9], y);
+      const adicionais = efetivas.slice(4).filter(Boolean).join(" · ");
+      const obs = [adicionais, r.observacao].filter(Boolean).join(" | ");
+      if (obs) doc.text(obs, cols[9], y, { maxWidth: W - cols[9] - M });
       y += 6;
       if (y > 190) { doc.addPage(); y = 18; }
     });
@@ -2025,14 +2055,15 @@ function TelaRelatorio({ config, registros, setRegistros, periodos, setPeriodos,
       [`${config.nome || "Funcionário"} · ${config.empresa || "Empresa"} · ${config.cargo || ""}`],
       [`Gerado em ${new Date().toLocaleDateString("pt-BR")}   Período: ${titulo}`],
       [],
-      ["Data","Dia da Semana","Entrada","Saída Almoço","Retorno Almoço","Saída","Extra Antes da Entrada","Extra Após Saída","Extra Total no Dia","Obs"],
+      ["Data","Dia da Semana","Entrada","Saída Almoço","Retorno Almoço","Saída","Extra Antes da Entrada","Extra Após Saída","Extra Total no Dia","Marcações adicionais","Obs"],
     ];
     let totalAntes = 0, totalDepois = 0, totalNeg = 0, diasComPonto = 0, faltas = 0;
     dias.forEach(dia => {
       const r = registros[dia];
       if (!r) return;
-      const [b0,b1,b2,b3] = batidasEfetivas(r);
-      const ex = calcExtrasDia([b0,b1,b2,b3], config);
+      const efetivas = batidasEfetivas(r);
+      const [b0,b1,b2,b3] = efetivas;
+      const ex = calcExtrasDia(efetivas, config);
       if (ex !== null) { diasComPonto++; totalAntes+=ex.extraAntes; totalDepois+=ex.extraDepois; totalNeg+=ex.negativo; }
       if (r.ausencia==="falta") faltas++;
       const dObj = strParaData(dia);
@@ -2040,14 +2071,14 @@ function TelaRelatorio({ config, registros, setRegistros, periodos, setPeriodos,
       linhas.push([
         dataFmt, diasSemana[dObj.getDay()], b0||"—", b1||"—", b2||"—", b3||"—",
         ex ? minToHHMM(ex.extraAntes) : "—", ex ? minToHHMM(ex.extraDepois) : "—", ex ? minToHHMM(ex.extraTotal) : "—",
-        r.observacao||""
+        batidasEfetivas(r).slice(4).filter(Boolean).join(" · "), r.observacao||""
       ]);
     });
     linhas.push([]);
     linhas.push(["Dias com ponto", diasComPonto, "Faltas", faltas, "Extra antes", minToHHMM(totalAntes), "Extra depois", minToHHMM(totalDepois), "Extra total", minToHHMM(totalAntes+totalDepois), "Negativo (tolerância do dia)", minToHHMM(totalNeg)] as unknown as (string|number)[]);
 
     const ws = XLSX.utils.aoa_to_sheet(linhas);
-    ws["!cols"] = [{wch:10},{wch:8},{wch:9},{wch:11},{wch:12},{wch:9},{wch:15},{wch:14},{wch:14},{wch:24}];
+    ws["!cols"] = [{wch:10},{wch:8},{wch:9},{wch:11},{wch:12},{wch:9},{wch:15},{wch:14},{wch:14},{wch:22},{wch:24}];
     ws["!pageSetup"] = { orientation: "landscape", fitToWidth: 1 } as unknown as never;
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Espelho de Ponto");
@@ -2105,7 +2136,7 @@ function TelaRelatorio({ config, registros, setRegistros, periodos, setPeriodos,
                       <div className="flex gap-2 mt-1 flex-wrap">
                         {r.batidas.map((b,i)=>(
                           <span key={i} className={`text-xs font-mono ${b?(dark?"text-blue-300":"text-blue-600"):"text-slate-500"}`}>
-                            {NOMES_BATIDAS[i].slice(0,3)}: {b||"--:--"}
+                            {nomeBatida(i, r.batidas.length > 4).slice(0,3)}: {b||"--:--"}
                           </span>
                         ))}
                       </div>
@@ -2174,8 +2205,9 @@ function TelaRelatorio({ config, registros, setRegistros, periodos, setPeriodos,
                           </button>
                         </div>
                       </div>
-                      <div className="grid grid-cols-4 gap-1">
-                        {NOMES_BATIDAS.map((nome,i)=>{
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-1">
+                        {r.batidas.map((_,i)=>{
+                          const nome = nomeBatida(i, r.batidas.length > 4);
                           const meu=r.batidas[i];
                           const rh=r.rhDivergencias?.[i];
                           const diverge=rh&&rh!==meu;
@@ -2238,7 +2270,8 @@ function TelaRelatorio({ config, registros, setRegistros, periodos, setPeriodos,
                   </div>
                 ) : null;
               })()}
-              {NOMES_BATIDAS.map((nome,i)=>{
+              {(registros[rhDia]?.batidas || [null,null,null,null]).map((_,i)=>{
+                const nome = nomeBatida(i, (registros[rhDia]?.batidas.length||0) > 4);
                 const meu=registros[rhDia]?.batidas[i];
                 return (
                   <div key={i} className="flex items-center gap-3">
