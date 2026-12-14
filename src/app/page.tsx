@@ -46,7 +46,8 @@ interface SalarioHistorico { id: number; dataInicio: string; valor: string; obs:
 interface DecimoTerceiroPagamento { id: number; data: string; parcela: "1a" | "2a"; valor: string; obs: string; }
 interface Config {
   nome: string; empresa: string; cargo: string; admissao: string; salarioBruto: string;
-  escala: { dias: number[]; entrada: string; saidaAlmoco: string; voltaAlmoco: string; saida: string; };
+  escala: { dias: number[]; entrada: string; saidaAlmoco: string; voltaAlmoco: string; saida: string;
+    flexivel?: boolean; vigencia?: string; entradaMin?: string; entradaMax?: string; saidaMin?: string; saidaMax?: string; jornadaMin?: number; };
   tolerancia: number; toleranciaTipo: "marcacao" | "dia";
   toleranciaEntrada?: number; toleranciaAlmoco?: number; toleranciaSaida?: number; toleranciaDia?: number;
   almocoDuracao: number; fechamentoDia: number; pagamentoDia: number; adiantamentoDia: number;
@@ -235,7 +236,7 @@ interface ExtrasDia {
   extraAntes: number; extraDepois: number; extraTotal: number;
   negativo: number; saldo: number; saldoBruto: number;
 }
-function calcExtrasDia(batidas: (string|null)[], config: Config): ExtrasDia | null {
+function calcExtrasDia(batidas: (string|null)[], config: Config, data = ""): ExtrasDia | null {
   // Registros antigos mantêm o cálculo original das quatro marcações.
   // Com marcações adicionais, calcula o tempo efetivamente trabalhado em cada par.
   if (batidas.length > 4) {
@@ -253,6 +254,15 @@ function calcExtrasDia(batidas: (string|null)[], config: Config): ExtrasDia | nu
   const [e, sa, va, s] = batidas;
   if (!e || !sa || !va || !s) return null;
   const tol = getTolerancias(config);
+  // A escala flexível apura o total trabalhado. As marcações dentro das janelas
+  // não geram atraso; o saldo depende da jornada diária contratada.
+  if (config.escala.flexivel && data && (!config.escala.vigencia || data >= config.escala.vigencia)) {
+    const trabalhado = Math.max(0, parseHHMM(sa)-parseHHMM(e)) + Math.max(0, parseHHMM(s)-parseHHMM(va));
+    const saldoBruto = trabalhado - Math.max(0, Number(config.escala.jornadaMin) || 504);
+    const negativo = saldoBruto < -tol.dia ? saldoBruto : 0;
+    const extraTotal = saldoBruto > tol.dia ? saldoBruto : 0;
+    return { extraAntes: 0, extraDepois: extraTotal, extraTotal, negativo, saldo: extraTotal + negativo, saldoBruto };
+  }
   const padEntrada = parseHHMM(config.escala.entrada);
   const padSaida = parseHHMM(config.escala.saida);
   const padVolta = parseHHMM(config.escala.voltaAlmoco);
@@ -276,11 +286,11 @@ function calcExtrasDia(batidas: (string|null)[], config: Config): ExtrasDia | nu
   const saldoBruto = antecipEntrada + atrasoSaidaRaw - (atrasoEntrada + saidaAntecipada + atrasoAlmocoRaw);
   return { extraAntes, extraDepois, extraTotal, negativo, saldo: extraTotal + negativo, saldoBruto };
 }
-function calcSaldoBruto(batidas: (string|null)[], config: Config): number | null {
-  return calcExtrasDia(batidas, config)?.saldoBruto ?? null;
+function calcSaldoBruto(batidas: (string|null)[], config: Config, data = ""): number | null {
+  return calcExtrasDia(batidas, config, data)?.saldoBruto ?? null;
 }
-function calcSaldo(batidas: (string|null)[], config: Config): number | null {
-  return calcExtrasDia(batidas, config)?.saldo ?? null;
+function calcSaldo(batidas: (string|null)[], config: Config, data = ""): number | null {
+  return calcExtrasDia(batidas, config, data)?.saldo ?? null;
 }
 function batidasEfetivas(r: RegistroDia): (string|null)[] {
   return r.batidas.map((b,i) => r.rhDivergencias?.[i] ?? b);
@@ -334,7 +344,7 @@ function resumoRegistros(dias: string[], registros: Record<string,RegistroDia>, 
     // Se tem ausência e é feriado/folga/férias — não conta negativamente
     if (!util && !r.ausencia) return acc;
     const efetivas = batidasEfetivas(r);
-    const ex = calcExtrasDia(efetivas, config);
+    const ex = calcExtrasDia(efetivas, config, dia);
     if (ex !== null) {
       acc.bruto += ex.saldoBruto;
       acc.considerado += ex.saldo;
@@ -598,7 +608,7 @@ function TelaPonto({ config, registros, setRegistros, periodos, dark }: {
   const proxIdx = reg.batidas.findIndex(b=>!b);
   const podeRegistrarExtra = proxIdx < 0 && reg.batidas.length >= 4;
   const indiceProximaBatida = podeRegistrarExtra ? reg.batidas.length : proxIdx;
-  const saldo = calcSaldo(batidasEfetivas(reg), config);
+  const saldo = calcSaldo(batidasEfetivas(reg), config, diaAtual);
   const podeBater = ehHoje && (modoEdicao || ehHoje);
   const podeEditar = modoEdicao || ehHoje;
 
@@ -2876,10 +2886,23 @@ function TelaConfig({ config, setConfig, dark, setDark }: {
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
+                <label className={`col-span-2 flex items-center justify-between rounded-xl p-3 ${dark?"bg-slate-700/50":"bg-slate-100"}`}>
+                  <span className="text-sm font-medium">Escala flexível</span>
+                  <input type="checkbox" checked={!!rascunho.escala.flexivel} onChange={e=>upd("escala",{...rascunho.escala,flexivel:e.target.checked,vigencia:rascunho.escala.vigencia||addDiasStr(hojeStr(),1),jornadaMin:504,entradaMin:"07:00",entradaMax:"08:00",saidaMin:"16:24",saidaMax:"17:24"})}/>
+                </label>
+                {rascunho.escala.flexivel ? <>
+                  <p className="col-span-2 text-xs text-slate-400">Vigente a partir de {formatarData(rascunho.escala.vigencia||addDiasStr(hojeStr(),1))}. Dentro dessas faixas, o saldo considera a jornada diária de 8h24 efetivamente trabalhada.</p>
+                  <Inp label="Entrada a partir de" type="time" value={rascunho.escala.entradaMin||"07:00"} onChange={v=>upd("escala",{...rascunho.escala,entradaMin:v})}/>
+                  <Inp label="Entrada até" type="time" value={rascunho.escala.entradaMax||"08:00"} onChange={v=>upd("escala",{...rascunho.escala,entradaMax:v})}/>
+                  <Inp label="Saída a partir de" type="time" value={rascunho.escala.saidaMin||"16:24"} onChange={v=>upd("escala",{...rascunho.escala,saidaMin:v})}/>
+                  <Inp label="Saída até" type="time" value={rascunho.escala.saidaMax||"17:24"} onChange={v=>upd("escala",{...rascunho.escala,saidaMax:v})}/>
+                  <Inp label="Jornada diária (min)" type="number" value={rascunho.escala.jornadaMin||504} onChange={v=>upd("escala",{...rascunho.escala,jornadaMin:Number(v)})} hint="8h24 = 504 minutos; intervalo de almoço não entra na jornada"/>
+                </> : <>
                 <Inp label="Entrada" type="time" value={rascunho.escala.entrada} onChange={v=>upd("escala",{...rascunho.escala,entrada:v})}/>
                 <Inp label="Horário de almoço" type="time" value={rascunho.escala.saidaAlmoco} onChange={v=>upd("escala",{...rascunho.escala,saidaAlmoco:v})}/>
                 <Inp label="Tempo do intervalo (min)" type="number" value={rascunho.almocoDuracao} onChange={v=>upd("almocoDuracao",Number(v))}/>
                 <Inp label="Saída" type="time" value={rascunho.escala.saida} onChange={v=>upd("escala",{...rascunho.escala,saida:v})}/>
+                </>}
               </div>
               <Inp label="Dia de fechamento" type="number" value={rascunho.fechamentoDia} onChange={v=>upd("fechamentoDia",Number(v))} hint="Ex: 25"/>
             </div>
@@ -2897,10 +2920,17 @@ function TelaConfig({ config, setConfig, dark, setDark }: {
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-4">
+                {config.escala.flexivel ? <>
+                  <Campo label="Entrada permitida" value={`${config.escala.entradaMin||"07:00"}–${config.escala.entradaMax||"08:00"}`}/>
+                  <Campo label="Saída permitida" value={`${config.escala.saidaMin||"16:24"}–${config.escala.saidaMax||"17:24"}`}/>
+                  <Campo label="Jornada diária" value={`${Math.floor((config.escala.jornadaMin||504)/60)}h${String((config.escala.jornadaMin||504)%60).padStart(2,"0")}min`}/>
+                  <Campo label="Vigência" value={formatarData(config.escala.vigencia||"")}/>
+                </> : <>
                 <Campo label="Entrada" value={config.escala.entrada}/>
                 <Campo label="Horário de almoço" value={config.escala.saidaAlmoco}/>
                 <Campo label="Tempo do intervalo" value={`${config.almocoDuracao} min`}/>
                 <Campo label="Saída" value={config.escala.saida}/>
+                </>}
                 <Campo label="Fechamento" value={`Dia ${config.fechamentoDia}`}/>
               </div>
             </div>
