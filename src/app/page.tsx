@@ -44,10 +44,12 @@ interface Notificacao { id: number; label: string; horario: string; antecedencia
 interface FeriasRegistro { id: number; inicio: string; fim: string; obs: string; valorRecebido?: string; }
 interface SalarioHistorico { id: number; dataInicio: string; valor: string; obs: string; }
 interface DecimoTerceiroPagamento { id: number; data: string; parcela: "1a" | "2a"; valor: string; obs: string; }
+interface EscalaVersao { vigencia: string; dias: number[]; entrada: string; saidaAlmoco: string; voltaAlmoco: string; saida: string; almocoDuracao: number;
+  flexivel?: boolean; entradaMin?: string; entradaMax?: string; saidaMin?: string; saidaMax?: string; jornadaMin?: number; }
 interface Config {
   nome: string; empresa: string; cargo: string; admissao: string; salarioBruto: string;
   escala: { dias: number[]; entrada: string; saidaAlmoco: string; voltaAlmoco: string; saida: string;
-    flexivel?: boolean; vigencia?: string; entradaMin?: string; entradaMax?: string; saidaMin?: string; saidaMax?: string; jornadaMin?: number; };
+    flexivel?: boolean; vigencia?: string; entradaMin?: string; entradaMax?: string; saidaMin?: string; saidaMax?: string; jornadaMin?: number; historico?: EscalaVersao[]; };
   tolerancia: number; toleranciaTipo: "marcacao" | "dia";
   toleranciaEntrada?: number; toleranciaAlmoco?: number; toleranciaSaida?: number; toleranciaDia?: number;
   almocoDuracao: number; fechamentoDia: number; pagamentoDia: number; adiantamentoDia: number;
@@ -195,6 +197,7 @@ function salarioBrutoNaData(config: Config, data: string): number {
 
 // Verifica se um dia é útil conforme a escala configurada
 function isDiaUtil(data: string, config: Config, feriados: Record<string,string>): boolean {
+  config = escalaNaData(config, data);
   const d = strParaData(data);
   const diaSemana = d.getDay();
   if (!config.escala.dias.includes(diaSemana)) return false;
@@ -223,6 +226,23 @@ function formatarData(s: string): string {
 function minutosPrevistos(config: Config): number {
   return Math.max(0, parseHHMM(config.escala.saida)-parseHHMM(config.escala.entrada)-Math.max(0, Number(config.almocoDuracao)||0));
 }
+function escalaNaData(config: Config, data: string): Config {
+  const versoes = [...(config.escala.historico || [])]
+    .filter(v => v.vigencia <= data)
+    .sort((a,b) => a.vigencia.localeCompare(b.vigencia));
+  const atual = config.escala.vigencia && config.escala.vigencia <= data ? config.escala : null;
+  const versao = atual && (!versoes.length || atual.vigencia! >= versoes[versoes.length-1].vigencia)
+    ? { ...atual, almocoDuracao: config.almocoDuracao }
+    : versoes[versoes.length-1];
+  if (!versao) {
+    const legado = (config.escala.historico || []).filter(v => v.vigencia > data).sort((a,b)=>a.vigencia.localeCompare(b.vigencia))[0];
+    if (legado) return { ...config, escala: { ...config.escala, ...legado }, almocoDuracao: legado.almocoDuracao };
+    if (config.escala.flexivel && config.escala.vigencia && data < config.escala.vigencia)
+      return { ...config, escala: { ...config.escala, flexivel: false } };
+    return config;
+  }
+  return { ...config, escala: { ...config.escala, ...versao }, almocoDuracao: versao.almocoDuracao };
+}
 function getTolerancias(config: Config) {
   const fallback = Math.max(0, Number(config.tolerancia)||0);
   return {
@@ -237,6 +257,7 @@ interface ExtrasDia {
   negativo: number; saldo: number; saldoBruto: number;
 }
 function calcExtrasDia(batidas: (string|null)[], config: Config, data = ""): ExtrasDia | null {
+  if (data) config = escalaNaData(config, data);
   // Registros antigos mantêm o cálculo original das quatro marcações.
   // Com marcações adicionais, calcula o tempo efetivamente trabalhado em cada par.
   if (batidas.length > 4) {
@@ -245,7 +266,10 @@ function calcExtrasDia(batidas: (string|null)[], config: Config, data = ""): Ext
     for (let i = 0; i < batidas.length; i += 2) {
       trabalhado += Math.max(0, parseHHMM(batidas[i + 1]!) - parseHHMM(batidas[i]!));
     }
-    const saldoBruto = trabalhado - minutosPrevistos(config);
+    const jornada = config.escala.flexivel && data
+      ? Math.max(0, Number(config.escala.jornadaMin) || 504)
+      : minutosPrevistos(config);
+    const saldoBruto = trabalhado - jornada;
     const tol = getTolerancias(config);
     const negativo = saldoBruto < -tol.dia ? saldoBruto : 0;
     const extraTotal = saldoBruto > tol.dia ? saldoBruto : 0;
@@ -485,13 +509,13 @@ function Btn({ children, onClick, v="primary", cls="", disabled=false, sz="md" }
     </button>
   );
 }
-function Inp({ label, value, onChange, type="text", placeholder="", hint="" }: {
-  label?: string; value: string|number; onChange: (v: string) => void; type?: string; placeholder?: string; hint?: string;
+function Inp({ label, value, onChange, type="text", placeholder="", hint="", min }: {
+  label?: string; value: string|number; onChange: (v: string) => void; type?: string; placeholder?: string; hint?: string; min?: string|number;
 }) {
   return (
     <div className="flex flex-col gap-1">
       {label && <label className="text-xs font-medium text-slate-400 uppercase tracking-wide">{label}</label>}
-      <input type={type} value={value} onChange={e=>onChange(e.target.value)} placeholder={placeholder}
+      <input type={type} value={value} onChange={e=>onChange(e.target.value)} placeholder={placeholder} min={min}
         className="bg-slate-800/50 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/30 transition-all"/>
       {hint && <span className="text-xs text-slate-500">{hint}</span>}
     </div>
@@ -602,13 +626,27 @@ function TelaPonto({ config, registros, setRegistros, periodos, dark }: {
 
   const hoje = hojeStr();
   const ehHoje = diaAtual === hoje;
+  const configDia = escalaNaData(config, diaAtual);
   const reg = registros[diaAtual] || { batidas:[null,null,null,null], editado:[false,false,false,false], ausencia:"", observacao:"" };
-  const voltaAlmocoPrevista = reg.batidas[1] ? minToHHMM(parseHHMM(reg.batidas[1]) + config.almocoDuracao).replace("+","") : "";
-  const padroes = [config.escala.entrada, config.escala.saidaAlmoco, voltaAlmocoPrevista, config.escala.saida];
+  const voltaAlmocoPrevista = reg.batidas[1] ? minToHHMM(parseHHMM(reg.batidas[1]) + configDia.almocoDuracao).replace("+","") : "";
+  const jornadaFlexivel = !!configDia.escala.flexivel;
+  const saidaFlexivelPrevista = (() => {
+    if (!jornadaFlexivel || !reg.batidas[0]) return "";
+    const jornada = Number(configDia.escala.jornadaMin) || 504;
+    const entrada = parseHHMM(reg.batidas[0]);
+    const trabalhadoAntesAlmoco = reg.batidas[1] ? Math.max(0,parseHHMM(reg.batidas[1])-entrada) : 0;
+    const base = reg.batidas[2] ? parseHHMM(reg.batidas[2])
+      : reg.batidas[1] ? parseHHMM(reg.batidas[1]) + configDia.almocoDuracao
+      : entrada;
+    return minToHHMM(base + Math.max(0,jornada-trabalhadoAntesAlmoco)).replace("+","");
+  })();
+  const padroes = [jornadaFlexivel ? (configDia.escala.entradaMin || "07:00") : configDia.escala.entrada,
+    configDia.escala.saidaAlmoco, voltaAlmocoPrevista,
+    jornadaFlexivel ? saidaFlexivelPrevista : configDia.escala.saida];
   const proxIdx = reg.batidas.findIndex(b=>!b);
   const podeRegistrarExtra = proxIdx < 0 && reg.batidas.length >= 4;
   const indiceProximaBatida = podeRegistrarExtra ? reg.batidas.length : proxIdx;
-  const saldo = calcSaldo(batidasEfetivas(reg), config, diaAtual);
+  const saldo = calcSaldo(batidasEfetivas(reg), configDia, diaAtual);
   const podeBater = ehHoje && (modoEdicao || ehHoje);
   const podeEditar = modoEdicao || ehHoje;
 
@@ -648,13 +686,14 @@ function TelaPonto({ config, registros, setRegistros, periodos, dark }: {
   }
 
   const countdown = (() => {
-    if (!hora || reg.batidas[3] || !reg.batidas[2]) return null;
-    return parseHHMM(config.escala.saida) - (hora.getHours()*60+hora.getMinutes());
+    const saidaAlvo = jornadaFlexivel ? saidaFlexivelPrevista : configDia.escala.saida;
+    if (!hora || reg.batidas[3] || (!reg.batidas[2] && !jornadaFlexivel) || !saidaAlvo) return null;
+    return parseHHMM(saidaAlvo) - (hora.getHours()*60+hora.getMinutes());
   })();
 
   const almocoCountdown = (() => {
     if (!hora || !reg.batidas[1] || reg.batidas[2]) return null;
-    const fim = parseHHMM(reg.batidas[1]) + Math.max(0, Number(config.almocoDuracao)||0);
+    const fim = parseHHMM(reg.batidas[1]) + Math.max(0, Number(configDia.almocoDuracao)||0);
     const agora = hora.getHours()*60 + hora.getMinutes() + hora.getSeconds()/60;
     return Math.ceil((fim - agora) * 60);
   })();
@@ -681,7 +720,7 @@ function TelaPonto({ config, registros, setRegistros, periodos, dark }: {
     };
 
     if (reg.batidas[1] && !reg.batidas[2]) {
-      const fimAlmoco = parseHHMM(reg.batidas[1]) + Math.max(0, Number(config.almocoDuracao) || 0);
+      const fimAlmoco = parseHHMM(reg.batidas[1]) + Math.max(0, Number(configDia.almocoDuracao) || 0);
       tentarDisparar(
         "fim-almoco",
         fimAlmoco,
@@ -694,7 +733,7 @@ function TelaPonto({ config, registros, setRegistros, periodos, dark }: {
     if (reg.batidas[2] && !reg.batidas[3]) {
       tentarDisparar(
         "fim-expediente",
-        parseHHMM(config.escala.saida),
+        parseHHMM(jornadaFlexivel ? saidaFlexivelPrevista : configDia.escala.saida),
         buscarNotificacao(config, ["saida"]),
         "Fim do expediente chegando",
         "Faltam {min} minutos para encerrar o expediente."
@@ -791,7 +830,7 @@ function TelaPonto({ config, registros, setRegistros, periodos, dark }: {
       {countdown !== null && (
         <Card cls={`p-3 border-blue-500/20 ${dark?"bg-blue-900/20":"bg-blue-50"}`}>
           <div className="flex justify-between items-center">
-            <span className="text-sm text-blue-300">⏱ Faltam para saída</span>
+            <span className="text-sm text-blue-300">⏱ {jornadaFlexivel ? `Saída prevista · ${saidaFlexivelPrevista}` : "Faltam para saída"}</span>
             <span className={`font-mono font-bold ${countdown>0?"text-blue-400":"text-emerald-400"}`}>
               {countdown>0 ? minToHHMM(countdown).replace("+","") : "Pode sair!"}
             </span>
@@ -942,7 +981,7 @@ function TelaInicio({ config, registros, setRegistros, dark, abrirRelatorioPerio
   });
   const saldoSemana = diasSemana.reduce((acc,dia)=>{
     const r=registros[dia]; if(!r) return acc;
-    return acc+(calcSaldo(batidasEfetivas(r), config)||0);
+    return acc+(calcSaldo(batidasEfetivas(r), config, dia)||0);
   },0);
 
   const periodoAtual = periodoFechamento(hoje, config.fechamentoDia);
@@ -956,10 +995,10 @@ function TelaInicio({ config, registros, setRegistros, dark, abrirRelatorioPerio
   const mesAtual = periodoMes(new Date().getFullYear(), new Date().getMonth());
   const diasMesAtual = listarDias(mesAtual.inicio, mesAtual.fim, false);
   const diasUteisTotal = contarDiasUteis(mesAtual.inicio, hoje, config, feriadosPeriodo);
-  const diasMesComPonto = diasMesAtual.filter(d => d <= hoje && registros[d] && calcSaldo(batidasEfetivas(registros[d]), config) !== null).length;
+  const diasMesComPonto = diasMesAtual.filter(d => d <= hoje && registros[d] && calcSaldo(batidasEfetivas(registros[d]), config, d) !== null).length;
   const faltasMes = diasMesAtual.filter(d => d <= hoje && registros[d]?.ausencia === "falta").length;
   const heMinMes = diasMesAtual.filter(d => d <= hoje && registros[d]).reduce((acc,d)=>{
-    const s = calcSaldo(batidasEfetivas(registros[d]), config);
+    const s = calcSaldo(batidasEfetivas(registros[d]), config, d);
     return acc + (s !== null ? Math.max(0,s) : 0);
   }, 0);
   const valorHEMes = valorHoraExtra(heMinMes, config);
@@ -979,7 +1018,7 @@ function TelaInicio({ config, registros, setRegistros, dark, abrirRelatorioPerio
     if(r.ausencia==="ferias") return {emoji:"🏖️",cor:""};
     if(r.ausencia==="falta") return {emoji:"❌",cor:"text-red-400"};
     if(r.ausencia==="feriado") return {emoji:"🔵",cor:"text-blue-400"};
-    if(calcSaldo(batidasEfetivas(r), config)!==null) return {emoji:"✅",cor:"text-emerald-400"};
+    if(calcSaldo(batidasEfetivas(r), config, str)!==null) return {emoji:"✅",cor:"text-emerald-400"};
     return null;
   }
 
@@ -1084,7 +1123,7 @@ function TelaInicio({ config, registros, setRegistros, dark, abrirRelatorioPerio
               r?.ausencia==="falta" ? "bg-red-400" : "",
               r?.ausencia==="atestado" ? "bg-yellow-400" : "",
               r?.ausencia==="ferias" ? "bg-sky-300" : "",
-              r && calcSaldo(batidasEfetivas(r), config)!==null ? "bg-emerald-400" : "",
+              r && calcSaldo(batidasEfetivas(r), config, str)!==null ? "bg-emerald-400" : "",
             ].filter(Boolean);
             return (
               <button key={i} onClick={()=>setDiaSel(str)}
@@ -1136,7 +1175,7 @@ function TelaInicio({ config, registros, setRegistros, dark, abrirRelatorioPerio
                 <>
                   {(() => {
                     const r = registros[diaSel];
-                    const s = r ? calcSaldo(batidasEfetivas(r), config) : null;
+                    const s = r ? calcSaldo(batidasEfetivas(r), config, diaSel) : null;
                     return (
                       <div className="space-y-3">
                         {/* Batidas */}
@@ -1447,7 +1486,7 @@ function TelaFinanceiro({ config, registros, financeiro, setFinanceiro, periodos
       const str=`${ano}-${String(mes+1).padStart(2,"0")}-${String(dd).padStart(2,"0")}`;
       if(!entreDatas(str, filtroInicio, filtroFim)) continue;
       const r=registros[str]; if(!r) continue;
-      saldo+=calcSaldo(batidasEfetivas(r), config)||0;
+      saldo+=calcSaldo(batidasEfetivas(r), config, str)||0;
     }
     return {mes:MESES_CURTOS[mes], saldo:parseFloat((saldo/60).toFixed(1))};
   });
@@ -1950,7 +1989,7 @@ function TelaRelatorio({ config, registros, setRegistros, periodos, setPeriodos,
     while(d<=fFim){
       const r=registros[d];
       if(r){
-        const s=calcSaldo(batidasEfetivas(r), config);
+        const s=calcSaldo(batidasEfetivas(r), config, d);
         if(s!==null) totalMin+=s;
         if(r.ausencia==="falta") faltas++;
         if(r.ausencia==="atestado") atestados++;
@@ -2017,7 +2056,7 @@ function TelaRelatorio({ config, registros, setRegistros, periodos, setPeriodos,
       if (!r) return;
       const efetivas = batidasEfetivas(r);
       const [b0,b1,b2,b3] = efetivas;
-      const ex = calcExtrasDia(efetivas, config);
+      const ex = calcExtrasDia(efetivas, config, dia);
       if (ex !== null) { diasComPonto++; totalAntes+=ex.extraAntes; totalDepois+=ex.extraDepois; totalNeg+=ex.negativo; }
       if (r.ausencia==="falta") faltas++;
       const dObj = strParaData(dia);
@@ -2073,7 +2112,7 @@ function TelaRelatorio({ config, registros, setRegistros, periodos, setPeriodos,
       if (!r) return;
       const efetivas = batidasEfetivas(r);
       const [b0,b1,b2,b3] = efetivas;
-      const ex = calcExtrasDia(efetivas, config);
+      const ex = calcExtrasDia(efetivas, config, dia);
       if (ex !== null) { diasComPonto++; totalAntes+=ex.extraAntes; totalDepois+=ex.extraDepois; totalNeg+=ex.negativo; }
       if (r.ausencia==="falta") faltas++;
       const dObj = strParaData(dia);
@@ -2137,7 +2176,7 @@ function TelaRelatorio({ config, registros, setRegistros, periodos, setPeriodos,
               <p className="text-slate-400 text-sm text-center py-6">Nenhuma marcação no período aberto.</p>
             ) : diasAbertos.map(dia=>{
               const r=registros[dia];
-              const s=calcSaldo(batidasEfetivas(r), config);
+              const s=calcSaldo(batidasEfetivas(r), config, dia);
               return (
                 <div key={dia} className="p-3">
                   <div className="flex justify-between items-start">
@@ -2170,7 +2209,7 @@ function TelaRelatorio({ config, registros, setRegistros, periodos, setPeriodos,
           if(registros[d] && entreDatas(d, filtroInicio, filtroFim)) diasPeriodo.push(d);
           d=addDiasStr(d,1);
         }
-        const saldoTotal=diasPeriodo.reduce((acc,dia)=>acc+(calcSaldo(registros[dia].batidas, config)||0),0);
+        const saldoTotal=diasPeriodo.reduce((acc,dia)=>acc+(calcSaldo(registros[dia].batidas, config, dia)||0),0);
         const isExp=expandido===periodo.id;
 
         return (
@@ -2201,7 +2240,7 @@ function TelaRelatorio({ config, registros, setRegistros, periodos, setPeriodos,
                 </div>
                 {diasPeriodo.map(dia=>{
                   const r=registros[dia];
-                  const s=calcSaldo(batidasEfetivas(r), config);
+                  const s=calcSaldo(batidasEfetivas(r), config, dia);
                   const temRH=r.rhDivergencias?.some(v=>v);
                   return (
                     <div key={dia} className={`p-3 rounded-xl ${dark?"bg-slate-700/30":"bg-slate-100"}`}>
@@ -2273,7 +2312,7 @@ function TelaRelatorio({ config, registros, setRegistros, periodos, setPeriodos,
               {(() => {
                 const base = registros[rhDia]?.batidas || [null,null,null,null];
                 const efetivas = base.map((b,i)=>rhVals[i] ?? b);
-                const ex = calcExtrasDia(efetivas, config);
+                const ex = calcExtrasDia(efetivas, config, rhDia);
                 return ex ? (
                   <div className={`p-2 rounded-lg text-xs font-mono ${dark?"bg-slate-700/40 text-emerald-300":"bg-slate-100 text-emerald-700"}`}>
                     Extra antes: {minToHHMM(ex.extraAntes)} · Extra depois: {minToHHMM(ex.extraDepois)} · Total: {minToHHMM(ex.extraTotal)}
@@ -2656,8 +2695,35 @@ function TelaConfig({ config, setConfig, dark, setDark }: {
   const [showHistSalario, setShowHistSalario] = useState(false);
   const [formHist, setFormHist] = useState<Omit<SalarioHistorico,"id">>({dataInicio:"",valor:"",obs:""});
 
-  function iniciarEdicao() { setRascunho(config); setEditando(true); }
-  function salvar() { setConfig(rascunho); setEditando(false); }
+  function iniciarEdicao() {
+    setRascunho({ ...config, escala: { ...config.escala, vigencia: addDiasStr(hojeStr(), 1) } });
+    setEditando(true);
+  }
+  function salvar() {
+    const camposRegra = (c: Config) => ({ dias:c.escala.dias, entrada:c.escala.entrada, saidaAlmoco:c.escala.saidaAlmoco,
+      voltaAlmoco:c.escala.voltaAlmoco, saida:c.escala.saida, flexivel:c.escala.flexivel,
+      entradaMin:c.escala.entradaMin, entradaMax:c.escala.entradaMax, saidaMin:c.escala.saidaMin,
+      saidaMax:c.escala.saidaMax, jornadaMin:c.escala.jornadaMin, almocoDuracao:c.almocoDuracao });
+    const mudou = JSON.stringify(camposRegra(config)) !== JSON.stringify(camposRegra(rascunho));
+    if (!mudou) {
+      setConfig({ ...rascunho, escala: { ...rascunho.escala, vigencia: config.escala.vigencia, historico: config.escala.historico } });
+    } else {
+      const inicioAnterior = config.escala.vigencia || "0001-01-01";
+      const { historico: _historicoEscala, ...regraAnterior } = config.escala;
+      const versaoAnterior: EscalaVersao = { ...regraAnterior, vigencia: inicioAnterior, almocoDuracao: config.almocoDuracao };
+      const historicoAtual = [...(config.escala.historico || [])];
+      // Migra a configuração flexível criada antes do histórico de vigências:
+      // os campos fixos ainda guardam a escala anterior.
+      if (!historicoAtual.length && config.escala.flexivel) {
+        historicoAtual.push({ ...versaoAnterior, vigencia:"0001-01-01", flexivel:false,
+          entradaMin:undefined, entradaMax:undefined, saidaMin:undefined, saidaMax:undefined, jornadaMin:undefined });
+      }
+      const historico = [...historicoAtual.filter(v=>v.vigencia!==inicioAnterior), versaoAnterior];
+      const vigencia = (rascunho.escala.vigencia || "") > hojeStr() ? rascunho.escala.vigencia! : addDiasStr(hojeStr(),1);
+      setConfig({ ...rascunho, escala: { ...rascunho.escala, vigencia, historico } });
+    }
+    setEditando(false);
+  }
   function cancelar() { setRascunho(config); setEditando(false); }
   const upd = (k: keyof Config, v: unknown) => setRascunho(p=>({...p,[k]:v}));
   const notificacoesConfig = config.notificacoes?.length ? config.notificacoes : DEFAULT_CONFIG.notificacoes;
@@ -2885,13 +2951,14 @@ function TelaConfig({ config, setConfig, dark, setDark }: {
                   ))}
                 </div>
               </div>
+              <Inp label="Alterações desta escala válidas a partir de" type="date" min={addDiasStr(hojeStr(),1)} value={rascunho.escala.vigencia||addDiasStr(hojeStr(),1)} onChange={v=>upd("escala",{...rascunho.escala,vigencia:v})} hint="A nova regra começa amanhã ou na data futura escolhida; dias anteriores mantêm a regra antiga."/>
               <div className="grid grid-cols-2 gap-3">
                 <label className={`col-span-2 flex items-center justify-between rounded-xl p-3 ${dark?"bg-slate-700/50":"bg-slate-100"}`}>
                   <span className="text-sm font-medium">Escala flexível</span>
                   <input type="checkbox" checked={!!rascunho.escala.flexivel} onChange={e=>upd("escala",{...rascunho.escala,flexivel:e.target.checked,vigencia:rascunho.escala.vigencia||addDiasStr(hojeStr(),1),jornadaMin:504,entradaMin:"07:00",entradaMax:"08:00",saidaMin:"16:24",saidaMax:"17:24"})}/>
                 </label>
                 {rascunho.escala.flexivel ? <>
-                  <p className="col-span-2 text-xs text-slate-400">Vigente a partir de {formatarData(rascunho.escala.vigencia||addDiasStr(hojeStr(),1))}. Dentro dessas faixas, o saldo considera a jornada diária de 8h24 efetivamente trabalhada.</p>
+                  <p className="col-span-2 text-xs text-slate-400">O saldo considera a jornada diária configurada como tempo efetivamente trabalhado; o intervalo é somado à previsão de saída.</p>
                   <Inp label="Entrada a partir de" type="time" value={rascunho.escala.entradaMin||"07:00"} onChange={v=>upd("escala",{...rascunho.escala,entradaMin:v})}/>
                   <Inp label="Entrada até" type="time" value={rascunho.escala.entradaMax||"08:00"} onChange={v=>upd("escala",{...rascunho.escala,entradaMax:v})}/>
                   <Inp label="Saída a partir de" type="time" value={rascunho.escala.saidaMin||"16:24"} onChange={v=>upd("escala",{...rascunho.escala,saidaMin:v})}/>
@@ -3217,7 +3284,7 @@ export default function MeuPonto() {
         let saldo=0, extras=0, faltas=0;
         diasSem.forEach(d=>{
           const r=regs[d]; if(!r) return;
-          const s=calcSaldo(r.batidas as (string|null)[], cfg as Config);
+          const s=calcSaldo(r.batidas as (string|null)[], cfg as Config, d);
           if(s!==null){saldo+=s; if(s>0) extras+=s;}
           if(r.ausencia==="falta") faltas++;
         });
