@@ -637,7 +637,7 @@ function TelaPonto({ config, registros, setRegistros, periodos, dark }: {
     const trabalhadoAntesAlmoco = reg.batidas[1] ? Math.max(0,parseHHMM(reg.batidas[1])-entrada) : 0;
     const base = reg.batidas[2] ? parseHHMM(reg.batidas[2])
       : reg.batidas[1] ? parseHHMM(reg.batidas[1]) + configDia.almocoDuracao
-      : entrada;
+      : entrada + configDia.almocoDuracao;
     return minToHHMM(base + Math.max(0,jornada-trabalhadoAntesAlmoco)).replace("+","");
   })();
   const padroes = [jornadaFlexivel ? (configDia.escala.entradaMin || "07:00") : configDia.escala.entrada,
