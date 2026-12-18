@@ -5,7 +5,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { useFirestoreSync } from "@/lib/useFirestoreSync";
 import {
   LineChart, Line, PieChart, Pie, Cell, BarChart, Bar,
-  XAxis, YAxis, Tooltip, ResponsiveContainer, Legend
+  XAxis, YAxis, Tooltip, ResponsiveContainer, Legend, ReferenceLine
 } from "recharts";
 
 // ============================================================
@@ -20,11 +20,14 @@ interface RegistroDia {
   rhDivergencias?: (string | null)[];
 }
 interface Periodo { id: string; inicio: string; fim: string; fechado: boolean; horaExtraRH?: string; horaExtraAntesRH?: string; horaExtraDepoisRH?: string; }
+type TipoRecebimento = "pagamento" | "adiantamento" | "decimo_terceiro" | "plr" | "ferias" | "bonus" | "reembolso" | "outro";
 interface Recebimento {
   id: number;
   dataRecebimento: string;
   competencia: string;
-  tipo: "adiantamento" | "pagamento";
+  tipo: TipoRecebimento;
+  obs?: string;
+  parcelaDecimo?: "1a" | "2a";
   salario: string;
   horaExtra: string;
   acrescimos: string;
@@ -52,7 +55,7 @@ interface Config {
     flexivel?: boolean; vigencia?: string; entradaMin?: string; entradaMax?: string; saidaMin?: string; saidaMax?: string; jornadaMin?: number; historico?: EscalaVersao[]; };
   tolerancia: number; toleranciaTipo: "marcacao" | "dia";
   toleranciaEntrada?: number; toleranciaAlmoco?: number; toleranciaSaida?: number; toleranciaDia?: number;
-  almocoDuracao: number; fechamentoDia: number; pagamentoDia: number; adiantamentoDia: number;
+  almocoDuracao: number; fechamentoDia: number; pagamentoDia: number; adiantamentoDia: number; adiantamentoPercentual?: number;
   adicionalHE: number; darkMode: boolean;
   notificacoes: Notificacao[];
   // Descontos fixos mensais
@@ -516,6 +519,39 @@ function Inp({ label, value, onChange, type="text", placeholder="", hint="", min
     <div className="flex flex-col gap-1">
       {label && <label className="text-xs font-medium text-slate-400 uppercase tracking-wide">{label}</label>}
       <input type={type} value={value} onChange={e=>onChange(e.target.value)} placeholder={placeholder} min={min}
+        className="bg-slate-800/50 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/30 transition-all"/>
+      {hint && <span className="text-xs text-slate-500">{hint}</span>}
+    </div>
+  );
+}
+
+function parseValor(v: string|number|undefined|null): number {
+  if (typeof v === "number") return Number.isFinite(v) ? v : 0;
+  if (!v) return 0;
+  const limpo = String(v).trim().replace(/\s/g,"");
+  const normalizado = limpo.includes(",") ? limpo.replace(/\./g,"").replace(",",".") : limpo;
+  const n = Number(normalizado);
+  return Number.isFinite(n) ? n : 0;
+}
+function fmtBRL(v: number): string {
+  return `R$ ${(Number.isFinite(v)?v:0).toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})}`;
+}
+function fmtPct(v: number): string {
+  return `${v.toLocaleString("pt-BR",{minimumFractionDigits:0,maximumFractionDigits:1})}%`;
+}
+function MoneyInp({ label, value, onChange, placeholder="0,00", hint="" }: {
+  label?: string; value: string|number; onChange: (v: string) => void; placeholder?: string; hint?: string;
+}) {
+  const numero = parseValor(value);
+  const exibido = value === "" || value === null || value === undefined ? "" : numero.toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2});
+  return (
+    <div className="flex flex-col gap-1">
+      {label && <label className="text-xs font-medium text-slate-400 uppercase tracking-wide">{label}</label>}
+      <input type="text" inputMode="numeric" autoComplete="off" value={exibido} placeholder={placeholder}
+        onChange={e=>{
+          const digitos = e.target.value.replace(/\D/g,"").slice(0,15);
+          onChange(digitos ? (Number(digitos)/100).toFixed(2) : "");
+        }}
         className="bg-slate-800/50 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/30 transition-all"/>
       {hint && <span className="text-xs text-slate-500">{hint}</span>}
     </div>
@@ -1048,8 +1084,8 @@ function TelaInicio({ config, registros, setRegistros, dark, abrirRelatorioPerio
       <div className="grid grid-cols-2 gap-3">
         {[
           {label:"Saldo Semana", value:minToHHMM(saldoSemana), color:saldoSemana>=0?"text-emerald-400":"text-red-400", icon:"trending"},
-          {label:"Salário Líquido", value:bruto?`R$ ${liquido.toLocaleString("pt-BR",{minimumFractionDigits:2})}`:"—", color:dark?"text-white":"text-slate-800", icon:"dollar"},
-          {label:"Líquido / Hora", value:liquidoPorHora>0?`R$ ${liquidoPorHora.toLocaleString("pt-BR",{minimumFractionDigits:2})}`:"—", color:"text-blue-400", icon:"clock"},
+          {label:"Salário Líquido", value:bruto?`R$ ${liquido.toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})}`:"—", color:dark?"text-white":"text-slate-800", icon:"dollar"},
+          {label:"Líquido / Hora", value:liquidoPorHora>0?`R$ ${liquidoPorHora.toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})}`:"—", color:"text-blue-400", icon:"clock"},
           {label:"Saldo Período", value:minToHHMM(minPeriodo), color:minPeriodo>=0?"text-emerald-400":"text-red-400", icon:"file"},
         ].map((c,i)=>(
           <Card key={i} cls={`p-4 border-slate-700/50 ${dark?"bg-slate-800/50":"bg-white border-slate-200"}`}>
@@ -1073,7 +1109,7 @@ function TelaInicio({ config, registros, setRegistros, dark, abrirRelatorioPerio
             {label:"Dias trabalhados", value:`${diasMesComPonto} / ${diasUteisTotal}`, color:"text-emerald-400"},
             {label:"Faltas", value:faltasMes > 0 ? String(faltasMes) : "Nenhuma", color:faltasMes>0?"text-red-400":"text-slate-400"},
             {label:"Horas extras", value:heMinMes>0?minToHHMM(heMinMes):"—", color:heMinMes>0?"text-blue-400":"text-slate-400"},
-            {label:"Estimativa líquida", value:liquido>0?`R$ ${estimativaMes.toLocaleString("pt-BR",{minimumFractionDigits:2})}`:"—", color:"text-emerald-400"},
+            {label:"Estimativa líquida", value:liquido>0?`R$ ${estimativaMes.toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})}`:"—", color:"text-emerald-400"},
           ].map((item,i)=>(
             <div key={i} className={`rounded-xl p-3 ${dark?"bg-slate-700/40":"bg-slate-50"}`}>
               <p className="text-xs text-slate-400 mb-1">{item.label}</p>
@@ -1346,8 +1382,52 @@ function calcTotalMes(recs: Recebimento[], competencia: string): number {
   return doMes.reduce((acc, r) => acc + calcLiquidoRec(r), 0);
 }
 
+const TIPOS_RECEITA: {value: TipoRecebimento; label: string; icon: string; color: string; recorrente: boolean}[] = [
+  {value:"pagamento", label:"Salário", icon:"💰", color:"blue", recorrente:true},
+  {value:"adiantamento", label:"Adiantamento", icon:"💵", color:"gray", recorrente:true},
+  {value:"decimo_terceiro", label:"13º", icon:"🎁", color:"yellow", recorrente:false},
+  {value:"plr", label:"PLR", icon:"🏆", color:"green", recorrente:false},
+  {value:"ferias", label:"Férias", icon:"🏖️", color:"orange", recorrente:false},
+  {value:"bonus", label:"Bônus/Comissão", icon:"✨", color:"green", recorrente:false},
+  {value:"reembolso", label:"Reembolso", icon:"↩️", color:"gray", recorrente:false},
+  {value:"outro", label:"Outro benefício", icon:"➕", color:"orange", recorrente:false},
+];
+function infoTipo(tipo: TipoRecebimento) {
+  return TIPOS_RECEITA.find(t=>t.value===tipo) || TIPOS_RECEITA[TIPOS_RECEITA.length-1];
+}
+function textoObsRec(r: Recebimento): string {
+  return [r.obs, r.acrescimosObs, r.outrosObs].filter(Boolean).join(" ");
+}
+function tipoEfetivoRec(r: Recebimento): TipoRecebimento {
+  if (r.tipo !== "pagamento" && r.tipo !== "adiantamento") return r.tipo;
+  const obs = textoObsRec(r).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+  if (/decimo terceiro|13\s*[ºo°]|13o salario/.test(obs)) return "decimo_terceiro";
+  if (/\bplr\b|participacao (nos|de) lucros/.test(obs)) return "plr";
+  if (/ferias|terco constitucional|1\/3/.test(obs)) return "ferias";
+  return r.tipo;
+}
+function classificarRec(r: Recebimento): {tipo: TipoRecebimento; recorrente: number; extra: number; liquido: number} {
+  const tipo = tipoEfetivoRec(r);
+  const liquido = calcLiquidoRec(r);
+  if (infoTipo(tipo).recorrente) return {tipo, recorrente: liquido, extra: 0, liquido};
+  // Lançamento antigo misto: salário + extra em "Outros acréscimos" com observação.
+  // Separa só o acréscimo como extra, sem alterar o dado salvo.
+  if ((r.tipo === "pagamento" || r.tipo === "adiantamento") && parseValor(r.salario) > 0 && parseValor(r.acrescimos) > 0) {
+    const extra = Math.min(parseValor(r.acrescimos), Math.max(liquido, 0));
+    return {tipo, recorrente: liquido - extra, extra, liquido};
+  }
+  return {tipo, recorrente: 0, extra: liquido, liquido};
+}
+function calcTotaisMes(recs: Recebimento[], competencia: string) {
+  return recs.filter(r=>r.competencia===competencia).reduce((acc,r)=>{
+    const c = classificarRec(r);
+    acc.total += c.liquido; acc.recorrente += c.recorrente; acc.extra += c.extra;
+    return acc;
+  }, {total:0, recorrente:0, extra:0});
+}
+
 const FORM_VAZIO: Omit<Recebimento,"id"> = {
-  dataRecebimento: "", competencia: "", tipo: "adiantamento",
+  dataRecebimento: "", competencia: "", tipo: "pagamento", obs: "",
   salario: "", horaExtra: "", acrescimos: "", acrescimosObs: "",
   adiantamento: "", inss: "", irrf: "", vt: "", va: "", vr: "",
   planoSaude: "", planoOdonto: "",
@@ -1363,12 +1443,14 @@ function TelaFinanceiro({ config, registros, financeiro, setFinanceiro, periodos
 }) {
   const [aba, setAba] = useState("resumo");
   const [form, setForm] = useState<Omit<Recebimento,"id">>(FORM_VAZIO);
+  const [formInicial, setFormInicial] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [editId, setEditId] = useState<number|null>(null);
   const [viewRec, setViewRec] = useState<Recebimento|null>(null);
-  const [adiantHint, setAdiantHint] = useState(""); // valor esmaecido sugerido
+  const [adiantHint, setAdiantHint] = useState("");
   const [filtroInicio, setFiltroInicio] = useState("");
   const [filtroFim, setFiltroFim] = useState("");
+  const [filtroTipo, setFiltroTipo] = useState<"todos"|TipoRecebimento>("todos");
 
   const bruto=salarioBrutoNaData(config, hojeStr());
   const inss=calcINSS(bruto), irrf=calcIRRF(bruto,inss), liquido=salarioLiquido(config);
@@ -1376,103 +1458,186 @@ function TelaFinanceiro({ config, registros, financeiro, setFinanceiro, periodos
   const recFiltrados = rec.filter(r=>entreDatas(r.dataRecebimento || `${r.competencia}-01`, filtroInicio, filtroFim));
   const heFinanceiroMin = horasExtrasFinanceiras(periodos, registros, config, filtroInicio, filtroFim);
   const heFinanceiroValor = valorHoraExtra(heFinanceiroMin, config);
+  const competenciaAtual = hojeStr().slice(0,7);
 
-  // Detectar último adiantamento para sugerir no campo
-  function getUltimoAdiantamento(competencia: string): string {
-    const adi = rec.filter(r => r.competencia === competencia && r.tipo === "adiantamento");
+  function getAdiantamentoCompetencia(competencia: string): string {
+    const adi = rec.filter(r => r.competencia === competencia && tipoEfetivoRec(r) === "adiantamento");
     if (adi.length === 0) return "";
     return adi[adi.length-1].salario || "";
   }
-
-  function abrirNovoForm(tipo: "adiantamento"|"pagamento") {
-    const hoje = hojeStr();
-    const comp = hoje.slice(0,7); // "YYYY-MM"
-    const hint = tipo === "pagamento" ? getUltimoAdiantamento(comp) : "";
-    setAdiantHint(hint);
-    // Pré-preenche descontos fixos das configurações
-    const inssAuto = bruto ? String(calcINSS(bruto).toFixed(2)) : "";
-    const irrfAuto = bruto ? String(calcIRRF(bruto, calcINSS(bruto)).toFixed(2)) : "";
-    setForm({
+  function ultimoAdiantamento(): Recebimento|undefined {
+    return rec.filter(r=>tipoEfetivoRec(r)==="adiantamento")
+      .slice().sort((a,b)=>(a.dataRecebimento||a.competencia).localeCompare(b.dataRecebimento||b.competencia)).pop();
+  }
+  function dataSugerida(tipo: TipoRecebimento): {data: string; competencia: string} {
+    const hoje = new Date();
+    const compAtual = competenciaAtual;
+    if (tipo !== "pagamento" && tipo !== "adiantamento") return {data: hojeStr(), competencia: compAtual};
+    const diaConfig = tipo === "pagamento" ? config.pagamentoDia : config.adiantamentoDia;
+    const dia = Math.max(1, Math.min(28, Number(diaConfig)|| (tipo==="pagamento"?5:20)));
+    const data = `${hoje.getFullYear()}-${String(hoje.getMonth()+1).padStart(2,"0")}-${String(dia).padStart(2,"0")}`;
+    // Pagamento no início do mês normalmente fecha a competência do mês anterior.
+    let competencia = compAtual;
+    if (tipo === "pagamento" && dia <= 15) {
+      const anterior = new Date(hoje.getFullYear(), hoje.getMonth()-1, 1);
+      competencia = `${anterior.getFullYear()}-${String(anterior.getMonth()+1).padStart(2,"0")}`;
+    }
+    return {data, competencia};
+  }
+  function montarForm(tipo: TipoRecebimento, base?: Omit<Recebimento,"id">): Omit<Recebimento,"id"> {
+    const sugestao = dataSugerida(tipo);
+    const comum: Omit<Recebimento,"id"> = {
       ...FORM_VAZIO,
       tipo,
-      dataRecebimento: hoje,
-      competencia: comp,
-      salario: bruto ? String(bruto) : "",
-      inss: inssAuto,
-      irrf: irrfAuto,
-      vt: config.descontoVT || "",
-      va: config.descontoVA || "",
-      vr: config.descontoVR || "",
-      planoSaude: config.descontoPlanoSaude || "",
-      planoOdonto: config.descontoPlanoOdonto || "",
-      outros: config.descontoOutros || "",
-      outrosObs: config.descontoOutrosObs || "",
-      adiantamento: hint || "",
-    });
+      dataRecebimento: base?.dataRecebimento || sugestao.data,
+      competencia: base?.competencia || sugestao.competencia,
+      obs: base?.obs || "",
+      parcelaDecimo: tipo==="decimo_terceiro" ? (base?.parcelaDecimo || "1a") : undefined,
+    };
+    if (tipo === "pagamento") {
+      const hint = getAdiantamentoCompetencia(comum.competencia);
+      setAdiantHint(hint);
+      return {
+        ...comum,
+        salario: bruto ? bruto.toFixed(2) : "",
+        inss: bruto ? calcINSS(bruto).toFixed(2) : "",
+        irrf: bruto ? calcIRRF(bruto, calcINSS(bruto)).toFixed(2) : "",
+        vt: config.descontoVT || "", va: config.descontoVA || "", vr: config.descontoVR || "",
+        planoSaude: config.descontoPlanoSaude || "", planoOdonto: config.descontoPlanoOdonto || "",
+        outros: config.descontoOutros || "", outrosObs: config.descontoOutrosObs || "",
+        adiantamento: hint || "",
+      };
+    }
+    setAdiantHint("");
+    if (tipo === "adiantamento") {
+      const ultimo = ultimoAdiantamento();
+      const percentual = Number(config.adiantamentoPercentual)||0;
+      const valor = ultimo && parseValor(ultimo.salario)>0
+        ? parseValor(ultimo.salario)
+        : (percentual>0 && bruto>0 ? bruto*percentual/100 : 0);
+      return {...comum, salario: valor ? valor.toFixed(2) : ""};
+    }
+    if (tipo === "decimo_terceiro") {
+      return {...comum, salario: bruto ? (bruto/2).toFixed(2) : "", obs: comum.obs || "Décimo terceiro 1/2"};
+    }
+    return comum;
+  }
+  function abrirNovoForm(tipo: TipoRecebimento = "pagamento") {
+    const novo = montarForm(tipo);
+    setForm(novo);
+    setFormInicial(JSON.stringify(novo));
     setEditId(null);
     setShowForm(true);
   }
-
+  function trocarTipo(tipo: TipoRecebimento) {
+    if (editId !== null) {
+      setForm(p=>({...p, tipo, parcelaDecimo: tipo==="decimo_terceiro" ? (p.parcelaDecimo||"1a") : undefined}));
+      return;
+    }
+    const novo = montarForm(tipo, form);
+    setForm(novo);
+  }
   function abrirEditar(r: Recebimento) {
-    setForm({
-      dataRecebimento: r.dataRecebimento, competencia: r.competencia, tipo: r.tipo,
+    const classe = classificarRec(r);
+    // Lançamento antigo misto (salário + extra no mesmo registro) mantém o tipo
+    // original ao editar, para não converter o salário inteiro em extra.
+    const tipoEditavel = classe.recorrente !== 0 && classe.extra !== 0 ? r.tipo : tipoEfetivoRec(r);
+    const editavel: Omit<Recebimento,"id"> = {
+      dataRecebimento: r.dataRecebimento, competencia: r.competencia, tipo: tipoEditavel,
+      obs: r.obs || "", parcelaDecimo: r.parcelaDecimo,
       salario: r.salario, horaExtra: r.horaExtra||"",
       acrescimos: r.acrescimos||"", acrescimosObs: r.acrescimosObs||"",
-      adiantamento: r.adiantamento,
+      adiantamento: r.adiantamento||"",
       inss: r.inss, irrf: r.irrf, vt: r.vt, va: r.va||"", vr: r.vr,
       planoSaude: r.planoSaude||"", planoOdonto: r.planoOdonto||"",
       outros: r.outros, outrosObs: r.outrosObs||""
-    });
+    };
+    setForm(editavel);
+    setFormInicial(JSON.stringify(editavel));
     setAdiantHint("");
     setEditId(r.id);
     setViewRec(null);
     setShowForm(true);
   }
-
+  const camposMonetarios: (keyof Omit<Recebimento,"id">)[] = ["salario","horaExtra","acrescimos","adiantamento","inss","irrf","vt","va","vr","planoSaude","planoOdonto","outros"];
+  const liquidoForm = calcLiquidoRec({...form, id:0} as Recebimento);
+  const formValido = !!form.dataRecebimento && /^\d{4}-\d{2}$/.test(form.competencia)
+    && parseValor(form.salario) > 0
+    && camposMonetarios.every(c=>parseValor(form[c] as string) >= 0)
+    && liquidoForm >= 0;
+  const duplicado = rec.some(r=>r.id!==editId && r.competencia===form.competencia && tipoEfetivoRec(r)===form.tipo
+    && (form.tipo!=="decimo_terceiro" || !r.parcelaDecimo || !form.parcelaDecimo || r.parcelaDecimo===form.parcelaDecimo));
   function salvar() {
+    if (!formValido) return;
+    const limpo: Omit<Recebimento,"id"> = {...form};
+    camposMonetarios.forEach(c=>{
+      const v = parseValor(limpo[c] as string);
+      (limpo as Record<string,unknown>)[c] = v ? v.toFixed(2) : "";
+    });
     if (editId !== null) {
-      setFinanceiro(p=>({...p, recebimentos: p.recebimentos.map(r=>r.id===editId?{...form,id:editId}:r)}));
+      setFinanceiro(p=>({...p, recebimentos: p.recebimentos.map(r=>r.id===editId?{...limpo,id:editId}:r)}));
     } else {
-      setFinanceiro(p=>({...p, recebimentos:[...p.recebimentos,{...form,id:Date.now()}]}));
+      setFinanceiro(p=>({...p, recebimentos:[...p.recebimentos,{...limpo,id:Date.now()}]}));
     }
     setShowForm(false);
     setForm(FORM_VAZIO);
     setEditId(null);
   }
-
+  function fecharForm() {
+    if (JSON.stringify(form) !== formInicial && !window.confirm("Descartar as alterações deste lançamento?")) return;
+    setShowForm(false);
+    setEditId(null);
+  }
   function excluir(id: number) {
     if(!window.confirm("Excluir este registro?")) return;
     setFinanceiro(p=>({...p, recebimentos: p.recebimentos.filter(r=>r.id!==id)}));
     setViewRec(null);
   }
 
-  // Agrupar por competência para exibição
   const porCompetencia: Record<string, Recebimento[]> = {};
   recFiltrados.forEach(r => {
     if (!porCompetencia[r.competencia]) porCompetencia[r.competencia] = [];
     porCompetencia[r.competencia].push(r);
   });
-
-  // Dados para gráficos - líquido total por competência
   const competencias = Object.keys(porCompetencia).sort();
-  const dadosLinha = competencias.map(c => {
+  const dadosGrafico = competencias.map(c => {
     const [ano, mes] = c.split("-");
+    const totais = calcTotaisMes(recFiltrados, c);
     return {
       mes: MESES_CURTOS[parseInt(mes)-1]+"/"+ano.slice(2),
-      liquido: calcTotalMes(recFiltrados, c),
+      recorrente: Math.round(totais.recorrente*100)/100,
+      extras: Math.round(totais.extra*100)/100,
+      total: Math.round(totais.total*100)/100,
     };
   });
-
-  const mediaLiquida = competencias.length
-    ? competencias.reduce((a,c)=>a+calcTotalMes(recFiltrados,c),0)/competencias.length
+  // Média recorrente: só meses fechados com salário/adiantamento; mês atual
+  // sem pagamento e meses futuros ficam fora para não puxar a média.
+  const competenciasMedia = competencias.filter(c=>{
+    if (c > competenciaAtual) return false;
+    const recs = porCompetencia[c];
+    const temRecorrente = recs.some(r=>classificarRec(r).recorrente !== 0);
+    if (!temRecorrente) return false;
+    // Mês sem pagamento do salário é parcial (ex.: só adiantamento/extra).
+    if (!recs.some(r=>tipoEfetivoRec(r)==="pagamento")) return false;
+    return true;
+  });
+  const mediaRecorrente = competenciasMedia.length
+    ? competenciasMedia.reduce((a,c)=>a+calcTotaisMes(recFiltrados,c).recorrente,0)/competenciasMedia.length
     : liquido;
+  const mediaComExtras = competenciasMedia.length
+    ? competenciasMedia.reduce((a,c)=>a+calcTotaisMes(recFiltrados,c).total,0)/competenciasMedia.length
+    : mediaRecorrente;
+  const extrasPeriodo = recFiltrados.reduce((a,r)=>a+classificarRec(r).extra,0);
+  const anoAtual = String(new Date().getFullYear());
+  const extrasAno = rec.filter(r=>(r.competencia||"").startsWith(anoAtual)).reduce((a,r)=>a+classificarRec(r).extra,0);
+  const recebidoAno = rec.filter(r=>(r.competencia||"").startsWith(anoAtual)).reduce((a,r)=>a+calcLiquidoRec(r),0);
 
   const descontosFixos = totalDescontosFixos(config);
   const dadosPizza=[
-    {name:"INSS",value:Math.round(inss)},
-    {name:"IRRF",value:Math.round(irrf)},
-    ...(descontosFixos>0?[{name:"Outros descontos",value:Math.round(descontosFixos)}]:[]),
-    {name:"Líquido",value:Math.round(liquido)},
+    {name:"INSS",value:Math.round(inss*100)/100},
+    {name:"IRRF",value:Math.round(irrf*100)/100},
+    ...(descontosFixos>0?[{name:"Outros descontos",value:Math.round(descontosFixos*100)/100}]:[]),
+    {name:"Líquido",value:Math.round(liquido*100)/100},
   ];
   const CORES=["#ef4444","#f59e0b","#a855f7","#10b981"];
 
@@ -1493,9 +1658,20 @@ function TelaFinanceiro({ config, registros, financeiro, setFinanceiro, periodos
 
   const abas=["resumo","gráficos","tabelas","histórico"];
   const fmtComp = (c: string) => { const [a,m]=c.split("-"); return `${MESES_CURTOS[parseInt(m)-1]}/${a}`; };
+  const recHistorico = filtroTipo==="todos" ? recFiltrados : recFiltrados.filter(r=>tipoEfetivoRec(r)===filtroTipo);
+  const porCompetenciaHistorico: Record<string, Recebimento[]> = {};
+  recHistorico.forEach(r=>{
+    if (!porCompetenciaHistorico[r.competencia]) porCompetenciaHistorico[r.competencia]=[];
+    porCompetenciaHistorico[r.competencia].push(r);
+  });
+  const competenciasHistorico = Object.keys(porCompetenciaHistorico).sort();
+  const ehExtra = !infoTipo(form.tipo).recorrente;
 
   return (
     <div className="space-y-4 pb-6">
+      <Btn onClick={()=>abrirNovoForm("pagamento")} cls="w-full" sz="lg">
+        <Ic n="plus" size={16}/>Nova Receita
+      </Btn>
       <div className={`flex gap-1 p-1 rounded-xl ${dark?"bg-slate-800/50":"bg-slate-100"}`}>
         {abas.map(a=>(
           <button key={a} onClick={()=>setAba(a)}
@@ -1506,17 +1682,19 @@ function TelaFinanceiro({ config, registros, financeiro, setFinanceiro, periodos
         ))}
       </div>
 
-      <Card cls={`p-3 border-slate-700/50 ${dark?"bg-slate-800/50":"bg-white border-slate-200"}`}>
-        <div className="grid grid-cols-2 gap-3">
-          <Inp label="Data inicial" type="date" value={filtroInicio} onChange={setFiltroInicio}/>
-          <Inp label="Data final" type="date" value={filtroFim} onChange={setFiltroFim}/>
-        </div>
-        {(filtroInicio || filtroFim) && (
-          <button onClick={()=>{setFiltroInicio("");setFiltroFim("");}} className="mt-2 text-xs text-blue-400 hover:text-blue-300 font-semibold">
-            Limpar filtro
-          </button>
-        )}
-      </Card>
+      {aba!=="tabelas" && (
+        <Card cls={`p-3 border-slate-700/50 ${dark?"bg-slate-800/50":"bg-white border-slate-200"}`}>
+          <div className="grid grid-cols-2 gap-3">
+            <Inp label="Data inicial" type="date" value={filtroInicio} onChange={setFiltroInicio}/>
+            <Inp label="Data final" type="date" value={filtroFim} onChange={setFiltroFim}/>
+          </div>
+          {(filtroInicio || filtroFim) && (
+            <button onClick={()=>{setFiltroInicio("");setFiltroFim("");}} className="mt-2 text-xs text-blue-400 hover:text-blue-300 font-semibold">
+              Limpar filtro
+            </button>
+          )}
+        </Card>
+      )}
 
       {aba==="resumo" && (
         <div className="space-y-4">
@@ -1537,20 +1715,40 @@ function TelaFinanceiro({ config, registros, financeiro, setFinanceiro, periodos
               return linhas.map((item,i)=>(
                 <div key={i} className={`flex justify-between py-2 ${i<linhas.length-1?(dark?"border-b border-slate-700/50":"border-b border-slate-200"):""}`}>
                   <span className="text-sm text-slate-400">{item.label}</span>
-                  <span className={`font-mono font-bold ${item.color}`}>{item.neg?"-":""}R$ {item.value.toLocaleString("pt-BR",{minimumFractionDigits:2})}</span>
+                  <span className={`font-mono font-bold ${item.color}`}>{item.neg?"-":""}{fmtBRL(item.value)}</span>
                 </div>
               ));
             })()}
             <div className="flex justify-between py-3 px-3 mt-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20">
               <span className="font-semibold text-emerald-300">Salário Líquido Estimado</span>
-              <span className="font-mono font-bold text-emerald-400 text-lg">R$ {liquido.toLocaleString("pt-BR",{minimumFractionDigits:2})}</span>
+              <span className="font-mono font-bold text-emerald-400 text-lg">{fmtBRL(liquido)}</span>
             </div>
           </Card>
           {competencias.length>0 && (
             <Card cls={`p-5 border-slate-700/50 ${dark?"bg-slate-800/50":"bg-white border-slate-200"}`}>
-              <h3 className={`font-semibold mb-2 ${dark?"text-white":"text-slate-800"}`}>Média Real Recebida</h3>
-              <p className="text-3xl font-bold text-emerald-400 font-mono">R$ {mediaLiquida.toLocaleString("pt-BR",{minimumFractionDigits:2})}</p>
-              <p className="text-xs text-slate-400 mt-1">Média mensal baseada em {competencias.length} mês(es)</p>
+              <h3 className={`font-semibold mb-2 ${dark?"text-white":"text-slate-800"}`}>Média Mensal Recorrente</h3>
+              <p className="text-3xl font-bold text-emerald-400 font-mono">{fmtBRL(mediaRecorrente)}</p>
+              <p className="text-xs text-slate-400 mt-1">
+                Salário + adiantamento em {competenciasMedia.length} mês(es) fechado(s). 13º, PLR e outros extras ficam fora; mês atual sem pagamento também.
+              </p>
+              <div className="grid grid-cols-2 gap-3 mt-4">
+                <div className={`rounded-xl p-3 ${dark?"bg-slate-700/40":"bg-slate-50"}`}>
+                  <p className="text-xs text-slate-400">Extras no período</p>
+                  <p className="font-mono font-bold text-yellow-300">{fmtBRL(extrasPeriodo)}</p>
+                </div>
+                <div className={`rounded-xl p-3 ${dark?"bg-slate-700/40":"bg-slate-50"}`}>
+                  <p className="text-xs text-slate-400">Média com extras</p>
+                  <p className="font-mono font-bold text-blue-300">{fmtBRL(mediaComExtras)}</p>
+                </div>
+                <div className={`rounded-xl p-3 ${dark?"bg-slate-700/40":"bg-slate-50"}`}>
+                  <p className="text-xs text-slate-400">Extras em {anoAtual}</p>
+                  <p className="font-mono font-bold text-yellow-300">{fmtBRL(extrasAno)}</p>
+                </div>
+                <div className={`rounded-xl p-3 ${dark?"bg-slate-700/40":"bg-slate-50"}`}>
+                  <p className="text-xs text-slate-400">Recebido em {anoAtual}</p>
+                  <p className="font-mono font-bold text-emerald-400">{fmtBRL(recebidoAno)}</p>
+                </div>
+              </div>
             </Card>
           )}
           <Card cls={`p-5 border-blue-500/20 ${dark?"bg-blue-900/20":"bg-blue-50 border-blue-200"}`}>
@@ -1562,34 +1760,30 @@ function TelaFinanceiro({ config, registros, financeiro, setFinanceiro, periodos
               </div>
               <div>
                 <p className="text-xs text-slate-400">Valor estimado</p>
-                <p className="font-mono font-bold text-emerald-400">R$ {heFinanceiroValor.toLocaleString("pt-BR",{minimumFractionDigits:2})}</p>
+                <p className="font-mono font-bold text-emerald-400">{fmtBRL(heFinanceiroValor)}</p>
               </div>
             </div>
             <p className="text-xs text-slate-500 mt-2">Quando houver Hora Extra RH em período fechado, ela tem prioridade sobre o cálculo automático.</p>
           </Card>
-          <div className="grid grid-cols-2 gap-3">
-            <Btn onClick={()=>abrirNovoForm("adiantamento")} cls="w-full" sz="md" v="secondary">
-              <Ic n="plus" size={15}/>Adiantamento
-            </Btn>
-            <Btn onClick={()=>abrirNovoForm("pagamento")} cls="w-full" sz="md">
-              <Ic n="plus" size={15}/>Pagamento
-            </Btn>
-          </div>
         </div>
       )}
 
       {aba==="gráficos" && (
         <div className="space-y-4">
-          {dadosLinha.length>1 && (
+          {dadosGrafico.length>0 && (
             <Card cls={`p-5 border-slate-700/50 ${dark?"bg-slate-800/50":"bg-white border-slate-200"}`}>
-              <h3 className={`font-semibold mb-4 ${dark?"text-white":"text-slate-800"}`}>Evolução do Líquido Mensal</h3>
-              <ResponsiveContainer width="100%" height={180}>
-                <LineChart data={dadosLinha}>
-                  <XAxis dataKey="mes" stroke="#64748b" fontSize={10}/>
-                  <YAxis stroke="#64748b" fontSize={10} tickFormatter={(v:unknown)=>`R$${(Number(v)/1000).toFixed(1)}k`}/>
-                  <Tooltip formatter={(v:unknown)=>`R$ ${Number(v).toLocaleString("pt-BR",{minimumFractionDigits:2})}`} contentStyle={{background:"#1e293b",border:"1px solid #334155",borderRadius:12}}/>
-                  <Line type="monotone" dataKey="liquido" stroke="#10b981" strokeWidth={2} dot={{fill:"#10b981",r:4}}/>
-                </LineChart>
+              <h3 className={`font-semibold mb-1 ${dark?"text-white":"text-slate-800"}`}>Evolução do Líquido Mensal</h3>
+              <p className="text-xs text-slate-500 mb-3">Verde: recorrente · Amarelo: extras (13º, PLR etc.)</p>
+              <ResponsiveContainer width="100%" height={200}>
+                <BarChart data={dadosGrafico}>
+                  <XAxis dataKey="mes" stroke="#64748b" fontSize={10} interval={0} angle={-35} textAnchor="end" height={42}/>
+                  <YAxis stroke="#64748b" fontSize={10} tickFormatter={(v:unknown)=>`R$${(Number(v)/1000).toLocaleString("pt-BR",{maximumFractionDigits:1})}k`}/>
+                  <Tooltip formatter={(v:unknown,name:unknown)=>[fmtBRL(Number(v)), name==="recorrente"?"Recorrente":"Extras"]} contentStyle={{background:"#1e293b",border:"1px solid #334155",borderRadius:12}}/>
+                  <Legend formatter={(v:string)=>v==="recorrente"?"Recorrente":"Extras"}/>
+                  <Bar dataKey="recorrente" stackId="total" fill="#10b981" radius={[0,0,0,0]}/>
+                  <Bar dataKey="extras" stackId="total" fill="#f59e0b" radius={[4,4,0,0]}/>
+                  {mediaRecorrente>0 && <ReferenceLine y={mediaRecorrente} stroke="#38bdf8" strokeDasharray="4 4"/>}
+                </BarChart>
               </ResponsiveContainer>
             </Card>
           )}
@@ -1601,7 +1795,7 @@ function TelaFinanceiro({ config, registros, financeiro, setFinanceiro, periodos
                   <Pie data={dadosPizza} cx={65} cy={65} innerRadius={40} outerRadius={65} dataKey="value">
                     {dadosPizza.map((_,i)=><Cell key={i} fill={CORES[i]}/>)}
                   </Pie>
-                  <Tooltip formatter={(v:unknown)=>`R$ ${Number(v).toLocaleString("pt-BR",{minimumFractionDigits:2})}`} contentStyle={{background:"#1e293b",border:"1px solid #334155",borderRadius:12}}/>
+                  <Tooltip formatter={(v:unknown)=>fmtBRL(Number(v))} contentStyle={{background:"#1e293b",border:"1px solid #334155",borderRadius:12}}/>
                 </PieChart>
               </ResponsiveContainer>
               <div className="space-y-2 flex-1">
@@ -1609,7 +1803,7 @@ function TelaFinanceiro({ config, registros, financeiro, setFinanceiro, periodos
                   <div key={i} className="flex items-center gap-2">
                     <div className="w-3 h-3 rounded-full" style={{background:CORES[i]}}/>
                     <span className="text-xs text-slate-400">{d.name}</span>
-                    <span className="text-xs font-mono text-slate-300 ml-auto">R$ {d.value.toLocaleString("pt-BR")}</span>
+                    <span className="text-xs font-mono text-slate-300 ml-auto">{fmtBRL(d.value)}</span>
                   </div>
                 ))}
               </div>
@@ -1620,8 +1814,8 @@ function TelaFinanceiro({ config, registros, financeiro, setFinanceiro, periodos
             <ResponsiveContainer width="100%" height={160}>
               <BarChart data={dadosBH}>
                 <XAxis dataKey="mes" stroke="#64748b" fontSize={10}/>
-                <YAxis stroke="#64748b" fontSize={10} tickFormatter={(v:unknown)=>`${Number(v)}h`}/>
-                <Tooltip formatter={(v:unknown)=>`${Number(v)}h`} contentStyle={{background:"#1e293b",border:"1px solid #334155",borderRadius:12}}/>
+                <YAxis stroke="#64748b" fontSize={10} tickFormatter={(v:unknown)=>`${Number(v).toLocaleString("pt-BR")}h`}/>
+                <Tooltip formatter={(v:unknown)=>`${Number(v).toLocaleString("pt-BR")}h`} contentStyle={{background:"#1e293b",border:"1px solid #334155",borderRadius:12}}/>
                 <Bar dataKey="saldo" radius={[4,4,0,0]}>
                   {dadosBH.map((d,i)=><Cell key={i} fill={d.saldo>=0?"#10b981":"#ef4444"}/>)}
                 </Bar>
@@ -1633,8 +1827,9 @@ function TelaFinanceiro({ config, registros, financeiro, setFinanceiro, periodos
 
       {aba==="tabelas" && (
         <div className="space-y-4">
+          <p className="text-xs text-slate-500">Tabelas oficiais mais recentes cadastradas no app (base 2025). Atualize os valores quando a tabela do ano vigente for publicada.</p>
           <Card cls={`p-5 border-slate-700/50 ${dark?"bg-slate-800/50":"bg-white border-slate-200"}`}>
-            <h3 className={`font-semibold mb-3 ${dark?"text-white":"text-slate-800"}`}>Tabela INSS 2025</h3>
+            <h3 className={`font-semibold mb-3 ${dark?"text-white":"text-slate-800"}`}>Tabela INSS (base 2025)</h3>
             <p className="text-xs text-slate-400 mb-3">Desconto progressivo por faixa de salário.</p>
             <table className="w-full text-sm">
               <thead><tr className="text-xs text-slate-500 border-b border-slate-700">
@@ -1645,16 +1840,16 @@ function TelaFinanceiro({ config, registros, financeiro, setFinanceiro, periodos
                   const ant=i>0?INSS_2025[i-1].ate:0;
                   const nf=bruto>=ant&&bruto<=f.ate;
                   return <tr key={i} className={`border-b border-slate-700/30 ${nf?"bg-blue-500/10":""}`}>
-                    <td className={`py-2 text-left text-xs ${nf?"text-blue-300 font-semibold":"text-slate-400"}`}>{nf?"◀ ":""}Até R$ {f.ate.toLocaleString("pt-BR",{minimumFractionDigits:2})}</td>
-                    <td className={`py-2 text-right text-xs ${nf?"text-blue-300":"text-slate-400"}`}>{f.aliquota}%</td>
-                    <td className={`py-2 text-right font-mono text-xs ${nf?"text-blue-300 font-semibold":"text-slate-500"}`}>{nf?`R$ ${inss.toLocaleString("pt-BR",{minimumFractionDigits:2})}`:"—"}</td>
+                    <td className={`py-2 text-left text-xs ${nf?"text-blue-300 font-semibold":"text-slate-400"}`}>{nf?"◀ ":""}Até {fmtBRL(f.ate)}</td>
+                    <td className={`py-2 text-right text-xs ${nf?"text-blue-300":"text-slate-400"}`}>{fmtPct(f.aliquota)}</td>
+                    <td className={`py-2 text-right font-mono text-xs ${nf?"text-blue-300 font-semibold":"text-slate-500"}`}>{nf?fmtBRL(inss):"—"}</td>
                   </tr>;
                 })}
               </tbody>
             </table>
           </Card>
           <Card cls={`p-5 border-slate-700/50 ${dark?"bg-slate-800/50":"bg-white border-slate-200"}`}>
-            <h3 className={`font-semibold mb-3 ${dark?"text-white":"text-slate-800"}`}>Tabela IRRF 2025</h3>
+            <h3 className={`font-semibold mb-3 ${dark?"text-white":"text-slate-800"}`}>Tabela IRRF (base 2025)</h3>
             <table className="w-full text-sm">
               <thead><tr className="text-xs text-slate-500 border-b border-slate-700">
                 <th className="text-left py-2">Base</th><th className="text-right py-2">Alíq.</th><th className="text-right py-2">Dedução</th>
@@ -1664,9 +1859,9 @@ function TelaFinanceiro({ config, registros, financeiro, setFinanceiro, periodos
                   const base=bruto-inss;
                   const nf=base<=f.ate&&(i===0||base>IRRF_2025[i-1].ate);
                   return <tr key={i} className={`border-b border-slate-700/30 ${nf?"bg-yellow-500/10":""}`}>
-                    <td className={`py-2 text-left text-xs ${nf?"text-yellow-300 font-semibold":"text-slate-400"}`}>{nf?"◀ ":""}{f.ate===Infinity?"Acima de R$ 4.664,68":`Até R$ ${f.ate.toLocaleString("pt-BR",{minimumFractionDigits:2})}`}</td>
-                    <td className={`py-2 text-right text-xs ${nf?"text-yellow-300":"text-slate-400"}`}>{f.aliquota}%</td>
-                    <td className="py-2 text-right font-mono text-xs text-slate-500">{f.deducao>0?`R$ ${f.deducao.toLocaleString("pt-BR",{minimumFractionDigits:2})}`:"—"}</td>
+                    <td className={`py-2 text-left text-xs ${nf?"text-yellow-300 font-semibold":"text-slate-400"}`}>{nf?"◀ ":""}{f.ate===Infinity?"Acima de R$ 4.664,68":`Até ${fmtBRL(f.ate)}`}</td>
+                    <td className={`py-2 text-right text-xs ${nf?"text-yellow-300":"text-slate-400"}`}>{fmtPct(f.aliquota)}</td>
+                    <td className="py-2 text-right font-mono text-xs text-slate-500">{f.deducao>0?fmtBRL(f.deducao):"—"}</td>
                   </tr>;
                 })}
               </tbody>
@@ -1677,48 +1872,56 @@ function TelaFinanceiro({ config, registros, financeiro, setFinanceiro, periodos
 
       {aba==="histórico" && (
         <div className="space-y-3">
-          {competencias.length===0 ? (
+          <div className="flex gap-2 overflow-x-auto pb-1">
+            <button onClick={()=>setFiltroTipo("todos")}
+              className={`shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold border ${filtroTipo==="todos"?"bg-blue-600 text-white border-blue-500":"border-slate-600 text-slate-400"}`}>
+              Todos
+            </button>
+            {TIPOS_RECEITA.map(t=>(
+              <button key={t.value} onClick={()=>setFiltroTipo(t.value)}
+                className={`shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold border ${filtroTipo===t.value?"bg-blue-600 text-white border-blue-500":"border-slate-600 text-slate-400"}`}>
+                {t.icon} {t.label}
+              </button>
+            ))}
+          </div>
+          {competenciasHistorico.length===0 ? (
             <div className="text-center py-10 text-slate-400">
               <Ic n="dollar" size={32} cls="mx-auto mb-3 opacity-30"/>
               <p className="text-sm">Nenhum recebimento registrado</p>
-              <Btn onClick={()=>setAba("resumo")} v="secondary" cls="mt-4" sz="sm">Ir para Resumo</Btn>
+              <Btn onClick={()=>abrirNovoForm("pagamento")} cls="mt-4" sz="sm">Nova Receita</Btn>
             </div>
-          ) : competencias.slice().reverse().map(comp=>{
-            const recsComp = porCompetencia[comp];
-            const totalComp = calcTotalMes(recFiltrados, comp);
-            const temAdiant = recsComp.some(r=>r.tipo==="adiantamento");
-            const temPag = recsComp.some(r=>r.tipo==="pagamento");
+          ) : competenciasHistorico.slice().reverse().map(comp=>{
+            const recsComp = porCompetenciaHistorico[comp];
+            const totais = calcTotaisMes(recHistorico, comp);
+            const tiposPresentes = Array.from(new Set(recsComp.map(r=>tipoEfetivoRec(r))));
             return (
               <Card key={comp} cls={`border-slate-700/50 overflow-hidden ${dark?"bg-slate-800/50":"bg-white border-slate-200"}`}>
-                <div className={`px-4 py-3 border-b flex justify-between items-center ${dark?"border-slate-700/50":"border-slate-200"}`}>
+                <div className={`px-4 py-3 border-b flex justify-between items-start gap-3 ${dark?"border-slate-700/50":"border-slate-200"}`}>
                   <div>
-                    <p className={`font-semibold ${dark?"text-white":"text-slate-800"}`}>{fmtComp(comp)}</p>
-                    <div className="flex gap-2 mt-0.5">
-                      {temAdiant && <Badge color="gray">Adiantamento</Badge>}
-                      {temPag && <Badge color="blue">Pagamento</Badge>}
+                    <p className={`font-semibold ${dark?"text-white":"text-slate-800"}`}>{fmtComp(comp)}{comp===competenciaAtual?" · mês atual":""}</p>
+                    <div className="flex flex-wrap gap-1.5 mt-1">
+                      {tiposPresentes.map(t=><Badge key={t} color={infoTipo(t).color}>{infoTipo(t).label}</Badge>)}
                     </div>
                   </div>
-                  <div className="text-right">
-                    <p className="font-mono font-bold text-emerald-400">R$ {totalComp.toLocaleString("pt-BR",{minimumFractionDigits:2})}</p>
-                    <p className="text-xs text-slate-500">total líquido</p>
+                  <div className="text-right shrink-0">
+                    <p className="font-mono font-bold text-emerald-400">{fmtBRL(totais.total)}</p>
+                    <p className="text-xs text-slate-500">recorrente {fmtBRL(totais.recorrente)}</p>
+                    {totais.extra!==0 && <p className="text-xs text-yellow-300">extras {fmtBRL(totais.extra)}</p>}
                   </div>
                 </div>
                 {recsComp.map(r=>{
-                  const liq = calcLiquidoRec(r);
+                  const c = classificarRec(r);
+                  const info = infoTipo(c.tipo);
                   return (
                     <button key={r.id} onClick={()=>setViewRec(r)}
                       className={`w-full flex items-center justify-between px-4 py-3 transition-all text-left
                         ${dark?"border-b border-slate-700/20 last:border-0 hover:bg-slate-700/30":"border-b border-slate-100 last:border-0 hover:bg-slate-50"}`}>
                       <div>
-                        <p className={`text-sm font-medium ${dark?"text-slate-300":"text-slate-600"}`}>
-                          {r.tipo==="adiantamento"?"💵 Adiantamento":"💰 Pagamento"}
-                        </p>
-                        <p className="text-xs text-slate-500">{formatarData(r.dataRecebimento)}</p>
+                        <p className={`text-sm font-medium ${dark?"text-slate-300":"text-slate-600"}`}>{info.icon} {info.label}</p>
+                        <p className="text-xs text-slate-500">{formatarData(r.dataRecebimento)}{textoObsRec(r)?` · ${textoObsRec(r)}`:""}</p>
                       </div>
                       <div className="flex items-center gap-2">
-                        <span className={`font-mono text-sm font-bold ${liq>=0?"text-emerald-400":"text-red-400"}`}>
-                          R$ {liq.toLocaleString("pt-BR",{minimumFractionDigits:2})}
-                        </span>
+                        <span className={`font-mono text-sm font-bold ${c.liquido>=0?"text-emerald-400":"text-red-400"}`}>{fmtBRL(c.liquido)}</span>
                         <Ic n="chevRight" size={14} cls="text-slate-500"/>
                       </div>
                     </button>
@@ -1730,162 +1933,161 @@ function TelaFinanceiro({ config, registros, financeiro, setFinanceiro, periodos
         </div>
       )}
 
-      {/* Modal visualizar registro */}
-      {viewRec && (
+      {viewRec && (()=>{ const info=infoTipo(tipoEfetivoRec(viewRec)); return (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-end justify-center sm:items-center p-0 sm:p-4">
           <div className={`w-full max-w-sm rounded-t-3xl sm:rounded-2xl p-6 space-y-4 max-h-[85vh] overflow-y-auto ${dark?"bg-slate-800 border border-slate-700":"bg-white"}`}>
             <div className="flex justify-between items-start">
               <div>
-                <h3 className={`font-bold text-lg ${dark?"text-white":"text-slate-800"}`}>
-                  {viewRec.tipo==="adiantamento"?"💵 Adiantamento":"💰 Pagamento"}
-                </h3>
-                <p className="text-xs text-slate-400">{formatarData(viewRec.dataRecebimento)} · {fmtComp(viewRec.competencia)}</p>
+                <h3 className={`font-bold text-lg ${dark?"text-white":"text-slate-800"}`}>{info.icon} {info.label}</h3>
+                <p className="text-xs text-slate-400">{formatarData(viewRec.dataRecebimento)} · competência {fmtComp(viewRec.competencia)}</p>
+                {textoObsRec(viewRec) && <p className="text-xs text-slate-500 italic mt-1">"{textoObsRec(viewRec)}"</p>}
               </div>
               <button onClick={()=>setViewRec(null)} className="text-slate-400 hover:text-white p-1"><Ic n="x" size={18}/></button>
             </div>
             <div className="space-y-2">
               {[
-                {l:"Salário Bruto", v:viewRec.salario, pos:true, obs:""},
-                {l:"Hora Extra", v:viewRec.horaExtra||"0", pos:true, obs:""},
-                {l:"Outros acréscimos", v:viewRec.acrescimos, pos:true, obs:viewRec.acrescimosObs||""},
-                {l:"INSS", v:viewRec.inss, pos:false, obs:""},
-                {l:"IRRF", v:viewRec.irrf, pos:false, obs:""},
-                {l:"Vale Transporte", v:viewRec.vt, pos:false, obs:""},
-                {l:"Vale Alimentação", v:viewRec.va||"0", pos:false, obs:""},
-                {l:"Vale Refeição", v:viewRec.vr, pos:false, obs:""},
-                {l:"Plano de Saúde", v:viewRec.planoSaude||"0", pos:false, obs:""},
-                {l:"Plano Odontológico", v:viewRec.planoOdonto||"0", pos:false, obs:""},
-                {l:"Adiantamento descontado", v:viewRec.adiantamento, pos:false, obs:""},
-                {l:"Outros descontos", v:viewRec.outros, pos:false, obs:viewRec.outrosObs||""},
-              ].filter(i=>Number(i.v)>0).map((item,i)=>(
-                <div key={i} className="py-1.5">
-                  <div className="flex justify-between items-center">
-                    <span className="text-sm text-slate-400">{item.l}</span>
-                    <span className={`font-mono text-sm font-semibold ${item.pos?"text-emerald-400":"text-red-400"}`}>
-                      {item.pos?"+ ":"- "}R$ {Number(item.v).toLocaleString("pt-BR",{minimumFractionDigits:2})}
-                    </span>
-                  </div>
-                  {item.obs && <p className="text-xs text-slate-500 italic mt-0.5">"{item.obs}"</p>}
+                {l:"Valor bruto", v:viewRec.salario, pos:true},
+                {l:"Hora Extra", v:viewRec.horaExtra||"0", pos:true},
+                {l:"Outros acréscimos", v:viewRec.acrescimos, pos:true},
+                {l:"INSS", v:viewRec.inss, pos:false},
+                {l:"IRRF", v:viewRec.irrf, pos:false},
+                {l:"Vale Transporte", v:viewRec.vt, pos:false},
+                {l:"Vale Alimentação", v:viewRec.va||"0", pos:false},
+                {l:"Vale Refeição", v:viewRec.vr, pos:false},
+                {l:"Plano de Saúde", v:viewRec.planoSaude||"0", pos:false},
+                {l:"Plano Odontológico", v:viewRec.planoOdonto||"0", pos:false},
+                {l:"Adiantamento descontado", v:viewRec.adiantamento, pos:false},
+                {l:"Outros descontos", v:viewRec.outros, pos:false},
+              ].filter(i=>parseValor(i.v)>0).map((item,i)=>(
+                <div key={i} className="flex justify-between items-center py-1.5">
+                  <span className="text-sm text-slate-400">{item.l}</span>
+                  <span className={`font-mono text-sm font-semibold ${item.pos?"text-emerald-400":"text-red-400"}`}>
+                    {item.pos?"+ ":"- "}{fmtBRL(parseValor(item.v))}
+                  </span>
                 </div>
               ))}
               <div className={`flex justify-between py-3 px-3 rounded-xl mt-2 ${dark?"bg-slate-700/50":"bg-slate-100"}`}>
                 <span className={`font-semibold ${dark?"text-white":"text-slate-800"}`}>Líquido</span>
-                <span className="font-mono font-bold text-emerald-400 text-lg">
-                  R$ {calcLiquidoRec(viewRec).toLocaleString("pt-BR",{minimumFractionDigits:2})}
-                </span>
+                <span className="font-mono font-bold text-emerald-400 text-lg">{fmtBRL(calcLiquidoRec(viewRec))}</span>
               </div>
             </div>
             <div className="flex gap-3 pt-2">
-              <Btn onClick={()=>abrirEditar(viewRec)} cls="flex-1" v="secondary" sz="sm">
-                <Ic n="edit" size={14}/> Editar
-              </Btn>
-              <Btn onClick={()=>excluir(viewRec.id)} cls="flex-1" v="danger" sz="sm">
-                <Ic n="trash" size={14}/> Excluir
-              </Btn>
+              <Btn onClick={()=>abrirEditar(viewRec)} cls="flex-1" v="secondary" sz="sm"><Ic n="edit" size={14}/> Editar</Btn>
+              <Btn onClick={()=>excluir(viewRec.id)} cls="flex-1" v="danger" sz="sm"><Ic n="trash" size={14}/> Excluir</Btn>
             </div>
           </div>
         </div>
-      )}
+      );})()}
 
-      {/* Modal formulário */}
       {showForm && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-end justify-center sm:items-center p-0 sm:p-4 overflow-y-auto">
           <div className={`w-full max-w-sm rounded-t-3xl sm:rounded-2xl p-6 space-y-4 max-h-[92vh] overflow-y-auto ${dark?"bg-slate-800 border border-slate-700":"bg-white"}`}>
-            <h3 className={`font-bold text-lg ${dark?"text-white":"text-slate-800"}`}>
-              {editId?"Editar":form.tipo==="adiantamento"?"Novo Adiantamento":"Novo Pagamento"}
-            </h3>
+            <div className="flex justify-between items-center">
+              <h3 className={`font-bold text-lg ${dark?"text-white":"text-slate-800"}`}>{editId?"Editar Receita":"Nova Receita"}</h3>
+              <button onClick={fecharForm} className="text-slate-400 hover:text-white p-1"><Ic n="x" size={18}/></button>
+            </div>
 
-            {/* Data e competência */}
+            <div>
+              <label className="text-xs font-medium text-slate-400 uppercase tracking-wide block mb-2">Tipo de receita</label>
+              <div className="flex flex-wrap gap-2">
+                {TIPOS_RECEITA.map(t=>(
+                  <button key={t.value} onClick={()=>trocarTipo(t.value)}
+                    className={`px-3 py-2 rounded-full text-xs font-semibold border transition-all
+                      ${form.tipo===t.value?"bg-blue-600 text-white border-blue-500":"border-slate-600 text-slate-400 hover:border-blue-500"}`}>
+                    {t.icon} {t.label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-xs text-slate-500 mt-2">
+                {ehExtra ? "Extra: entra no total recebido, mas fica fora da média mensal recorrente." : "Recorrente: entra na média mensal."}
+              </p>
+            </div>
+
+            {form.tipo==="decimo_terceiro" && (
+              <div className="flex gap-2">
+                {(["1a","2a"] as const).map(parcela=>(
+                  <button key={parcela} onClick={()=>setForm(p=>({...p,parcelaDecimo:parcela,obs:`Décimo terceiro ${parcela==="1a"?"1/2":"2/2"}`}))}
+                    className={`flex-1 py-2 rounded-xl text-sm font-semibold border ${form.parcelaDecimo===parcela?"bg-yellow-600 text-white border-yellow-500":"border-slate-600 text-slate-400"}`}>
+                    {parcela==="1a"?"1ª parcela":"2ª parcela"}
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-3">
               <Inp label="Data recebimento" type="date" value={form.dataRecebimento} onChange={v=>setForm(p=>({...p,dataRecebimento:v}))}/>
               <div className="flex flex-col gap-1">
-                <label className="text-xs font-medium text-slate-400 uppercase tracking-wide">Mês vigente</label>
+                <label className="text-xs font-medium text-slate-400 uppercase tracking-wide">Competência</label>
                 <input type="month" value={form.competencia} onChange={e=>setForm(p=>({...p,competencia:e.target.value}))}
                   className="bg-slate-800/50 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500 transition-all"/>
               </div>
             </div>
 
-            {/* Tipo */}
-            <div className="flex gap-2">
-              {(["adiantamento","pagamento"] as const).map(t=>(
-                <button key={t} onClick={()=>setForm(p=>({...p,tipo:t}))}
-                  className={`flex-1 py-2 rounded-xl text-sm font-semibold border transition-all
-                    ${form.tipo===t?"bg-blue-600 text-white border-blue-500":"border-slate-600 text-slate-400 hover:border-blue-500"}`}>
-                  {t==="adiantamento"?"💵 Adiantamento":"💰 Pagamento"}
-                </button>
-              ))}
-            </div>
-
-            {/* Valores positivos */}
             <div className={`p-3 rounded-xl space-y-3 ${dark?"bg-emerald-900/20 border border-emerald-500/20":"bg-emerald-50"}`}>
               <p className="text-xs font-semibold text-emerald-400 uppercase tracking-wide">+ Entradas</p>
-              <Inp label="Salário / Valor bruto (R$)" type="number" value={form.salario} onChange={v=>setForm(p=>({...p,salario:v}))}/>
-              <Inp label="Hora Extra (R$)" type="number" value={form.horaExtra||""} onChange={v=>setForm(p=>({...p,horaExtra:v}))}/>
-              <Inp label="Outros acréscimos (R$)" type="number" value={form.acrescimos} onChange={v=>setForm(p=>({...p,acrescimos:v}))}/>
-              {(Number(form.acrescimos)>0) && (
-                <div className="flex flex-col gap-1">
-                  <label className="text-xs font-medium text-slate-400 uppercase tracking-wide">Observação (outros acréscimos)</label>
-                  <textarea value={form.acrescimosObs||""} onChange={e=>setForm(p=>({...p,acrescimosObs:e.target.value}))}
-                    placeholder="Descreva o acréscimo..." rows={2}
-                    className="bg-slate-800/50 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 resize-none transition-all"/>
-                </div>
+              <MoneyInp label={form.tipo==="adiantamento"?"Valor do adiantamento (R$)":ehExtra?"Valor bruto (R$)":"Salário bruto (R$)"}
+                value={form.salario} onChange={v=>setForm(p=>({...p,salario:v}))}
+                hint={form.tipo==="adiantamento" && !ultimoAdiantamento() && !(Number(config.adiantamentoPercentual)>0) ? "Sem adiantamento anterior: informe o valor (ex.: percentual do salário)." : ""}/>
+              {!ehExtra && form.tipo!=="adiantamento" && (
+                <MoneyInp label="Hora Extra (R$)" value={form.horaExtra||""} onChange={v=>setForm(p=>({...p,horaExtra:v}))}/>
               )}
+              <MoneyInp label="Outros acréscimos (R$)" value={form.acrescimos} onChange={v=>setForm(p=>({...p,acrescimos:v}))}/>
             </div>
 
-            {/* Descontos */}
             <div className={`p-3 rounded-xl space-y-3 ${dark?"bg-red-900/20 border border-red-500/20":"bg-red-50"}`}>
               <p className="text-xs font-semibold text-red-400 uppercase tracking-wide">- Descontos</p>
-              <div className="grid grid-cols-2 gap-3">
-                <Inp label="INSS (R$)" type="number" value={form.inss} onChange={v=>setForm(p=>({...p,inss:v}))}/>
-                <Inp label="IRRF (R$)" type="number" value={form.irrf} onChange={v=>setForm(p=>({...p,irrf:v}))}/>
-                <Inp label="Vale Transp. (R$)" type="number" value={form.vt} onChange={v=>setForm(p=>({...p,vt:v}))}/>
-                <Inp label="Vale Alim. (R$)" type="number" value={form.va||""} onChange={v=>setForm(p=>({...p,va:v}))}/>
-                <Inp label="Vale Refei. (R$)" type="number" value={form.vr} onChange={v=>setForm(p=>({...p,vr:v}))}/>
-                <Inp label="Plano Saúde (R$)" type="number" value={form.planoSaude||""} onChange={v=>setForm(p=>({...p,planoSaude:v}))}/>
-                <Inp label="Plano Odonto (R$)" type="number" value={form.planoOdonto||""} onChange={v=>setForm(p=>({...p,planoOdonto:v}))}/>
-              </div>
-              <Inp label="Outros descontos (R$)" type="number" value={form.outros} onChange={v=>setForm(p=>({...p,outros:v}))}/>
-              {(Number(form.outros)>0) && (
-                <div className="flex flex-col gap-1">
-                  <label className="text-xs font-medium text-slate-400 uppercase tracking-wide">Observação (outros descontos)</label>
-                  <textarea value={form.outrosObs||""} onChange={e=>setForm(p=>({...p,outrosObs:e.target.value}))}
-                    placeholder="Descreva o desconto..." rows={2}
-                    className="bg-slate-800/50 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-red-500 resize-none transition-all"/>
+              {ehExtra && ![form.vt,form.va,form.vr,form.planoSaude,form.planoOdonto].some(v=>parseValor(v)>0) ? (
+                <div className="grid grid-cols-2 gap-3">
+                  <MoneyInp label="INSS (R$)" value={form.inss} onChange={v=>setForm(p=>({...p,inss:v}))}/>
+                  <MoneyInp label="IRRF (R$)" value={form.irrf} onChange={v=>setForm(p=>({...p,irrf:v}))}/>
                 </div>
-              )}
+              ) : form.tipo==="pagamento" || [form.inss,form.irrf,form.vt,form.va,form.vr,form.planoSaude,form.planoOdonto].some(v=>parseValor(v)>0) ? (
+                <div className="grid grid-cols-2 gap-3">
+                  <MoneyInp label="INSS (R$)" value={form.inss} onChange={v=>setForm(p=>({...p,inss:v}))}/>
+                  <MoneyInp label="IRRF (R$)" value={form.irrf} onChange={v=>setForm(p=>({...p,irrf:v}))}/>
+                  <MoneyInp label="Vale Transp. (R$)" value={form.vt} onChange={v=>setForm(p=>({...p,vt:v}))}/>
+                  <MoneyInp label="Vale Alim. (R$)" value={form.va||""} onChange={v=>setForm(p=>({...p,va:v}))}/>
+                  <MoneyInp label="Vale Refei. (R$)" value={form.vr} onChange={v=>setForm(p=>({...p,vr:v}))}/>
+                  <MoneyInp label="Plano Saúde (R$)" value={form.planoSaude||""} onChange={v=>setForm(p=>({...p,planoSaude:v}))}/>
+                  <MoneyInp label="Plano Odonto (R$)" value={form.planoOdonto||""} onChange={v=>setForm(p=>({...p,planoOdonto:v}))}/>
+                </div>
+              ) : null}
+              <MoneyInp label="Outros descontos (R$)" value={form.outros} onChange={v=>setForm(p=>({...p,outros:v}))}/>
               {form.tipo==="pagamento" && (
-                <div className="flex flex-col gap-1">
-                  <label className="text-xs font-medium text-slate-400 uppercase tracking-wide">Adiantamento recebido (R$)</label>
-                  <input
-                    type="number"
-                    value={form.adiantamento}
-                    placeholder={adiantHint ? adiantHint : "0"}
-                    onChange={e=>setForm(p=>({...p,adiantamento:e.target.value}))}
-                    className={`bg-slate-800/50 border border-slate-700 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-blue-500 transition-all
-                      ${form.adiantamento?"text-white":"text-slate-500"}`}
-                  />
-                  {adiantHint && (
-                    <span className="text-xs text-slate-500">💡 Preenchido automaticamente com o último adiantamento da competência (R$ {Number(adiantHint).toLocaleString("pt-BR",{minimumFractionDigits:2})}). Ajuste ou apague se necessário.</span>
-                  )}
+                <div>
+                  <MoneyInp label="Adiantamento recebido (R$)" value={form.adiantamento}
+                    onChange={v=>setForm(p=>({...p,adiantamento:v}))}
+                    hint={adiantHint ? `Preenchido com o adiantamento da competência (${fmtBRL(parseValor(adiantHint))}). Ajuste ou apague se necessário.` : ""}/>
                 </div>
               )}
             </div>
 
-            {/* Preview líquido */}
-            {Number(form.salario)>0 && (
-              <div className={`flex justify-between py-3 px-4 rounded-xl ${dark?"bg-slate-700/50":"bg-slate-100"}`}>
-                <span className={`font-semibold text-sm ${dark?"text-white":"text-slate-700"}`}>Líquido calculado</span>
-                <span className="font-mono font-bold text-emerald-400">
-                  R$ {calcLiquidoRec({...form as Recebimento, id:0}).toLocaleString("pt-BR",{minimumFractionDigits:2})}
-                </span>
-              </div>
+            <div className="flex flex-col gap-1">
+              <label className="text-xs font-medium text-slate-400 uppercase tracking-wide">Observação</label>
+              <textarea value={form.obs||""} onChange={e=>setForm(p=>({...p,obs:e.target.value}))}
+                placeholder="Ex.: PLR 2026, bônus trimestral..." rows={2}
+                className="bg-slate-800/50 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 resize-none transition-all"/>
+            </div>
+
+            {duplicado && (
+              <p className="text-xs text-yellow-300 bg-yellow-500/10 border border-yellow-500/30 rounded-xl px-3 py-2">
+                ⚠️ Já existe um lançamento de {infoTipo(form.tipo).label} nesta competência. Confira se não é duplicidade.
+              </p>
+            )}
+            {!formValido && parseValor(form.salario)>0 && liquidoForm<0 && (
+              <p className="text-xs text-red-300 bg-red-500/10 border border-red-500/30 rounded-xl px-3 py-2">Os descontos passam do valor bruto.</p>
             )}
 
+            <div className={`flex justify-between py-3 px-4 rounded-xl ${dark?"bg-slate-700/50":"bg-slate-100"}`}>
+              <span className={`font-semibold text-sm ${dark?"text-white":"text-slate-700"}`}>Líquido calculado</span>
+              <span className={`font-mono font-bold ${liquidoForm>=0?"text-emerald-400":"text-red-400"}`}>{fmtBRL(liquidoForm)}</span>
+            </div>
+
             <div className="flex gap-3 pt-2">
-              <Btn onClick={salvar} cls="flex-1" v="success">
+              <Btn onClick={salvar} disabled={!formValido} cls="flex-1" v="success">
                 <Ic n="check" size={15}/>{editId?"Atualizar":"Salvar"}
               </Btn>
-              <Btn v="secondary" onClick={()=>{setShowForm(false);setEditId(null);}} cls="flex-1">Cancelar</Btn>
+              <Btn v="secondary" onClick={fecharForm} cls="flex-1">Cancelar</Btn>
             </div>
           </div>
         </div>
@@ -1893,6 +2095,7 @@ function TelaFinanceiro({ config, registros, financeiro, setFinanceiro, periodos
     </div>
   );
 }
+
 
 // ============================================================
 // TELA: RELATÓRIO / HISTÓRICO
@@ -1954,8 +2157,8 @@ function TelaRelatorio({ config, registros, setRegistros, periodos, setPeriodos,
         {[
           {l:"Saldo período",v:minToHHMM(resumo.considerado),c:resumo.considerado>=0?"text-emerald-400":"text-red-400"},
           {l:"Horas extras",v:minToHHMM(heMin),c:"text-emerald-400"},
-          {l:"Valor HE estimado",v:`R$ ${valorHoraExtra(heMin,config).toLocaleString("pt-BR",{minimumFractionDigits:2})}`,c:"text-blue-300"},
-          {l:"Financeiro",v:`R$ ${bruto.toLocaleString("pt-BR",{minimumFractionDigits:2})}`,c:"text-emerald-400"},
+          {l:"Valor HE estimado",v:`R$ ${valorHoraExtra(heMin,config).toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})}`,c:"text-blue-300"},
+          {l:"Financeiro",v:`R$ ${bruto.toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})}`,c:"text-emerald-400"},
           {l:"Diferença tolerância",v:minToHHMM(resumo.considerado-resumo.bruto),c:"text-yellow-300"},
           {l:"Dias com ponto",v:String(resumo.diasComPonto),c:dark?"text-white":"text-slate-800"},
         ].map((item,i)=>(
@@ -2355,7 +2558,7 @@ function TelaRelatorio({ config, registros, setRegistros, periodos, setPeriodos,
 // ============================================================
 // TELA 13º SALÁRIO
 // ============================================================
-function TelaDecimoTerceiro({ config, dark }: { config: Config; dark: boolean }) {
+function TelaDecimoTerceiro({ config, financeiro, setFinanceiro, dark }: { config: Config; financeiro: {recebimentos:Recebimento[]}; setFinanceiro: React.Dispatch<React.SetStateAction<{recebimentos:Recebimento[]}>>; dark: boolean }) {
   const LS_KEY = "meu_ponto_decimo";
   const [pagamentos, setPagamentos] = useState<DecimoTerceiroPagamento[]>(() => {
     try { return JSON.parse(localStorage.getItem(LS_KEY)||"[]"); } catch { return []; }
@@ -2398,15 +2601,40 @@ function TelaDecimoTerceiro({ config, dark }: { config: Config; dark: boolean })
   const decimoLiquido = decimoBruto - decimoInss - decimoIrrf;
   const provisaoMensal = bruto / 12;
 
-  // Pagamentos do ano atual
-  const pgsAno = pagamentos.filter(p => p.data.startsWith(String(anoAtual)));
+  // Pagamentos do ano atual: registro local antigo + receitas tipadas/migradas do Financeiro.
+  type PgtoUnificado = DecimoTerceiroPagamento & {fonte: "local"|"financeiro"};
+  const doFinanceiro: PgtoUnificado[] = (financeiro.recebimentos||[])
+    .filter(r=>tipoEfetivoRec(r)==="decimo_terceiro")
+    .map(r=>{
+      const obs = textoObsRec(r).toLowerCase();
+      const parcela: "1a"|"2a" = r.parcelaDecimo || (/2\s*\/\s*2|segunda|2a|2ª/.test(obs) ? "2a" : /1\s*\/\s*2|primeira|1a|1ª/.test(obs) ? "1a" : (Number((r.dataRecebimento||"").slice(5,7))>=12 ? "2a" : "1a"));
+      const valorExtra = classificarRec(r).extra;
+      return {id:r.id, data:r.dataRecebimento||`${r.competencia}-01`, parcela, valor:String(valorExtra||calcLiquidoRec(r)), obs:textoObsRec(r), fonte:"financeiro" as const};
+    });
+  const locais: PgtoUnificado[] = pagamentos.map(p=>({...p, fonte:"local" as const}));
+  const todosPagamentos: PgtoUnificado[] = [...locais];
+  doFinanceiro.forEach(f=>{
+    const duplicado = locais.some(l=>l.parcela===f.parcela && l.data===f.data && Math.abs(parseValor(l.valor)-parseValor(f.valor))<0.01);
+    if (!duplicado) todosPagamentos.push(f);
+  });
+  const pgsAno = todosPagamentos.filter(p => p.data.startsWith(String(anoAtual)));
   const pago1a = pgsAno.find(p=>p.parcela==="1a");
   const pago2a = pgsAno.find(p=>p.parcela==="2a");
-  const totalPago = pgsAno.reduce((acc,p)=>acc+(Number(p.valor)||0),0);
+  const totalPago = pgsAno.reduce((acc,p)=>acc+parseValor(p.valor),0);
 
   function salvarPgto() {
-    if (!form.data || !form.valor) return;
-    setPagamentos(prev=>[...prev,{...form,id:Date.now()}]);
+    if (!form.data || parseValor(form.valor)<=0) return;
+    const id = Date.now();
+    setPagamentos(prev=>[...prev,{...form,id}]);
+    // Espelha no Financeiro como receita tipada, sem entrar na média recorrente.
+    setFinanceiro(prev=>{
+      const jaExiste = (prev.recebimentos||[]).some(r=>tipoEfetivoRec(r)==="decimo_terceiro" && r.dataRecebimento===form.data && Math.abs(classificarRec(r).extra-parseValor(form.valor))<0.01);
+      if (jaExiste) return prev;
+      const novo: Recebimento = {...FORM_VAZIO, id:id+1, tipo:"decimo_terceiro", parcelaDecimo:form.parcela,
+        dataRecebimento:form.data, competencia:form.data.slice(0,7), salario:parseValor(form.valor).toFixed(2),
+        obs:form.obs || `Décimo terceiro ${form.parcela==="1a"?"1/2":"2/2"}`};
+      return {...prev, recebimentos:[...(prev.recebimentos||[]), novo]};
+    });
     setForm({data:"",parcela:"1a",valor:"",obs:""}); setShowForm(false);
   }
 
@@ -2441,10 +2669,10 @@ function TelaDecimoTerceiro({ config, dark }: { config: Config; dark: boolean })
         {/* Valores */}
         <div className="grid grid-cols-2 gap-2 mt-4">
           {[
-            {l:"Bruto proporcional", v:`R$ ${decimoBruto.toLocaleString("pt-BR",{minimumFractionDigits:2})}`, c:"text-yellow-400"},
-            {l:"Líquido estimado", v:`R$ ${decimoLiquido.toLocaleString("pt-BR",{minimumFractionDigits:2})}`, c:"text-emerald-400"},
-            {l:"Provisão/mês", v:bruto?`R$ ${provisaoMensal.toLocaleString("pt-BR",{minimumFractionDigits:2})}`:"—", c:"text-blue-400"},
-            {l:"Total pago em "+anoAtual, v:totalPago>0?`R$ ${totalPago.toLocaleString("pt-BR",{minimumFractionDigits:2})}`:"Nenhum", c:totalPago>0?"text-emerald-400":"text-slate-500"},
+            {l:"Bruto proporcional", v:`R$ ${decimoBruto.toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})}`, c:"text-yellow-400"},
+            {l:"Líquido estimado", v:`R$ ${decimoLiquido.toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})}`, c:"text-emerald-400"},
+            {l:"Provisão/mês", v:bruto?`R$ ${provisaoMensal.toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})}`:"—", c:"text-blue-400"},
+            {l:"Total pago em "+anoAtual, v:totalPago>0?`R$ ${totalPago.toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})}`:"Nenhum", c:totalPago>0?"text-emerald-400":"text-slate-500"},
           ].map((item,i)=>(
             <div key={i} className={`rounded-xl p-3 ${dark?"bg-slate-700/40":"bg-slate-50"}`}>
               <p className="text-xs text-slate-400 mb-1">{item.l}</p>
@@ -2475,7 +2703,7 @@ function TelaDecimoTerceiro({ config, dark }: { config: Config; dark: boolean })
               </div>
               {item.pago ? (
                 <div className="text-right">
-                  <p className="text-sm font-bold text-emerald-400 font-mono">R$ {Number(item.pago.valor).toLocaleString("pt-BR",{minimumFractionDigits:2})}</p>
+                  <p className="text-sm font-bold text-emerald-400 font-mono">R$ {Number(item.pago.valor).toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})}</p>
                   <p className="text-xs text-slate-500">{item.pago.data.split("-").reverse().join("/")}</p>
                 </div>
               ) : (
@@ -2487,11 +2715,11 @@ function TelaDecimoTerceiro({ config, dark }: { config: Config; dark: boolean })
       </Card>
 
       {/* Histórico de pagamentos */}
-      {pagamentos.length > 0 && (
+      {todosPagamentos.length > 0 && (
         <Card cls={`p-5 border-slate-700/50 ${dark?"bg-slate-800/50":"bg-white border-slate-200"}`}>
           <h3 className={`font-semibold mb-3 ${dark?"text-white":"text-slate-800"}`}>Histórico</h3>
           <div className="space-y-2">
-            {pagamentos.slice().sort((a,b)=>b.data.localeCompare(a.data)).map(p=>(
+            {todosPagamentos.slice().sort((a,b)=>b.data.localeCompare(a.data)).map(p=>(
               <div key={p.id} className={`flex justify-between items-start p-3 rounded-xl ${dark?"bg-slate-700/40":"bg-slate-50"}`}>
                 <div>
                   <p className={`text-sm font-medium ${dark?"text-white":"text-slate-700"}`}>
@@ -2501,10 +2729,12 @@ function TelaDecimoTerceiro({ config, dark }: { config: Config; dark: boolean })
                   <p className="text-xs text-slate-500">{p.data.split("-").reverse().join("/")}</p>
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="font-mono font-bold text-emerald-400 text-sm">R$ {Number(p.valor).toLocaleString("pt-BR",{minimumFractionDigits:2})}</span>
-                  <button onClick={()=>remover(p.id)} className="text-slate-500 hover:text-red-400 transition-colors">
-                    <Ic n="x" size={14}/>
-                  </button>
+                  <span className="font-mono font-bold text-emerald-400 text-sm">R$ {Number(p.valor).toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})}</span>
+                  {p.fonte==="local" ? (
+                    <button onClick={()=>remover(p.id)} className="text-slate-500 hover:text-red-400 transition-colors">
+                      <Ic n="x" size={14}/>
+                    </button>
+                  ) : <Badge color="yellow">Financeiro</Badge>}
                 </div>
               </div>
             ))}
@@ -2522,7 +2752,7 @@ function TelaDecimoTerceiro({ config, dark }: { config: Config; dark: boolean })
             </div>
             <div className="grid grid-cols-2 gap-3">
               <Inp label="Data" type="date" value={form.data} onChange={v=>setForm(p=>({...p,data:v}))}/>
-              <Inp label="Valor (R$)" type="number" value={form.valor} onChange={v=>setForm(p=>({...p,valor:v}))}/>
+              <MoneyInp label="Valor (R$)" value={form.valor} onChange={v=>setForm(p=>({...p,valor:v}))}/>
             </div>
             <div>
               <label className="text-xs font-medium text-slate-400 uppercase tracking-wide block mb-1">Parcela</label>
@@ -2536,7 +2766,7 @@ function TelaDecimoTerceiro({ config, dark }: { config: Config; dark: boolean })
               </div>
             </div>
             <Inp label="Observação (opcional)" value={form.obs} onChange={v=>setForm(p=>({...p,obs:v}))}/>
-            <button onClick={salvarPgto} disabled={!form.data||!form.valor}
+            <button onClick={salvarPgto} disabled={!form.data||parseValor(form.valor)<=0}
               className="w-full py-3 rounded-2xl bg-yellow-600 text-white font-bold disabled:opacity-40 hover:bg-yellow-500 transition-all">
               Salvar
             </button>
@@ -2547,9 +2777,10 @@ function TelaDecimoTerceiro({ config, dark }: { config: Config; dark: boolean })
   );
 }
 
-function TelaFerias({ config, ferias, setFerias, dark }: {
+function TelaFerias({ config, ferias, setFerias, financeiro, dark }: {
   config: Config; ferias: {historico:FeriasRegistro[]};
-  setFerias: React.Dispatch<React.SetStateAction<{historico:FeriasRegistro[]}>>; dark: boolean;
+  setFerias: React.Dispatch<React.SetStateAction<{historico:FeriasRegistro[]}>>;
+  financeiro: {recebimentos:Recebimento[]}; dark: boolean;
 }) {
   const [form, setForm] = useState({inicio:"",fim:"",obs:"",valorRecebido:""});
   const [show, setShow] = useState(false);
@@ -2570,7 +2801,12 @@ function TelaFerias({ config, ferias, setFerias, dark }: {
   const bruto=salarioBrutoNaData(config, hojeStr());
   const inss=calcINSS(bruto), irrf=calcIRRF(bruto,inss), liq=salarioLiquido(config);
   const valorFerias=liq+(liq/3);
-  const valorRecebido=(ferias.historico||[]).reduce((acc,f)=>acc+(Number(f.valorRecebido)||0),0);
+  const recebidoHistorico=(ferias.historico||[]).reduce((acc,f)=>acc+parseValor(f.valorRecebido),0);
+  const recebidoFinanceiro=(financeiro.recebimentos||[])
+    .filter(r=>tipoEfetivoRec(r)==="ferias")
+    .filter(r=>!(ferias.historico||[]).some(f=>f.valorRecebido && Math.abs(parseValor(f.valorRecebido)-classificarRec(r).extra)<0.01 && (r.competencia===(f.inicio||"").slice(0,7) || r.dataRecebimento>=(f.inicio||"") && r.dataRecebimento<=(f.fim||"9999-12-31"))))
+    .reduce((acc,r)=>acc+classificarRec(r).extra,0);
+  const valorRecebido=recebidoHistorico+recebidoFinanceiro;
   const valorRestante=Math.max(0,valorFerias-valorRecebido);
 
   function abrirNovo() {
@@ -2628,16 +2864,16 @@ function TelaFerias({ config, ferias, setFerias, dark }: {
       <Card cls={`p-5 border-emerald-500/20 ${dark?"bg-emerald-900/20":"bg-emerald-50 border-emerald-200"}`}>
         <h3 className="font-semibold text-emerald-300 mb-3">Valor Estimado de Férias</h3>
         <div className="space-y-2 text-sm">
-          <div className="flex justify-between"><span className="text-slate-400">Salário líquido</span><span className="font-mono text-white">R$ {liq.toLocaleString("pt-BR",{minimumFractionDigits:2})}</span></div>
-          <div className="flex justify-between"><span className="text-slate-400">+ 1/3 constitucional</span><span className="font-mono text-emerald-400">R$ {(liq/3).toLocaleString("pt-BR",{minimumFractionDigits:2})}</span></div>
-          <div className="flex justify-between"><span className="text-slate-400">Recebido registrado</span><span className="font-mono text-blue-300">R$ {valorRecebido.toLocaleString("pt-BR",{minimumFractionDigits:2})}</span></div>
+          <div className="flex justify-between"><span className="text-slate-400">Salário líquido</span><span className="font-mono text-white">R$ {liq.toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})}</span></div>
+          <div className="flex justify-between"><span className="text-slate-400">+ 1/3 constitucional</span><span className="font-mono text-emerald-400">R$ {(liq/3).toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})}</span></div>
+          <div className="flex justify-between"><span className="text-slate-400">Recebido registrado</span><span className="font-mono text-blue-300">R$ {valorRecebido.toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})}</span></div>
           <div className="flex justify-between pt-2 border-t border-emerald-500/20">
             <span className="font-semibold text-emerald-300">Total estimado</span>
-            <span className="font-mono font-bold text-emerald-400 text-lg">R$ {valorFerias.toLocaleString("pt-BR",{minimumFractionDigits:2})}</span>
+            <span className="font-mono font-bold text-emerald-400 text-lg">R$ {valorFerias.toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})}</span>
           </div>
           <div className="flex justify-between">
             <span className="font-semibold text-slate-300">Restante</span>
-            <span className="font-mono font-bold text-yellow-300">R$ {valorRestante.toLocaleString("pt-BR",{minimumFractionDigits:2})}</span>
+            <span className="font-mono font-bold text-yellow-300">R$ {valorRestante.toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})}</span>
           </div>
         </div>
       </Card>
@@ -2648,7 +2884,7 @@ function TelaFerias({ config, ferias, setFerias, dark }: {
           <Card key={f.id} cls={`p-4 border-slate-700/50 ${dark?"bg-slate-800/50":"bg-white border-slate-200"}`}>
             <div className="flex justify-between items-start gap-3">
               <div><p className={`font-medium ${dark?"text-white":"text-slate-700"}`}>{formatarData(f.inicio)} → {formatarData(f.fim)}</p>
-              {f.valorRecebido&&<p className="text-xs text-emerald-400 mt-0.5">Recebido: R$ {Number(f.valorRecebido).toLocaleString("pt-BR",{minimumFractionDigits:2})}</p>}
+              {f.valorRecebido&&<p className="text-xs text-emerald-400 mt-0.5">Recebido: R$ {Number(f.valorRecebido).toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})}</p>}
               {f.obs&&<p className="text-xs text-slate-400 mt-0.5">{f.obs}</p>}</div>
               <div className="flex items-center gap-2">
                 <Badge color="blue">{dias} dias</Badge>
@@ -2666,7 +2902,7 @@ function TelaFerias({ config, ferias, setFerias, dark }: {
             <h3 className={`font-bold ${dark?"text-white":"text-slate-800"}`}>{editandoId?"Editar Férias":"Registrar Férias"}</h3>
             <Inp label="Início" type="date" value={form.inicio} onChange={v=>setForm(p=>({...p,inicio:v}))}/>
             <Inp label="Fim" type="date" value={form.fim} onChange={v=>setForm(p=>({...p,fim:v}))}/>
-            <Inp label="Valor recebido (R$)" type="number" value={form.valorRecebido} onChange={v=>setForm(p=>({...p,valorRecebido:v}))}/>
+            <MoneyInp label="Valor recebido (R$)" value={form.valorRecebido} onChange={v=>setForm(p=>({...p,valorRecebido:v}))}/>
             <Inp label="Observação" value={form.obs} onChange={v=>setForm(p=>({...p,obs:v}))}/>
             <div className="flex gap-3">
               <Btn onClick={salvarFerias} cls="flex-1" v="success">Salvar</Btn>
@@ -2839,7 +3075,7 @@ function TelaConfig({ config, setConfig, dark, setDark }: {
               <Inp label="Empresa" value={rascunho.empresa} onChange={v=>upd("empresa",v)}/>
               <Inp label="Cargo" value={rascunho.cargo} onChange={v=>upd("cargo",v)}/>
               <Inp label="Data de admissão" type="date" value={rascunho.admissao} onChange={v=>upd("admissao",v)}/>
-              <Inp label="Salário bruto inicial (R$)" type="number" value={rascunho.salarioBruto} onChange={v=>upd("salarioBruto",v)} hint="Valor-base. Se já houver reajustes no histórico com data até hoje, eles prevalecem sobre este valor nos cálculos."/>
+              <MoneyInp label="Salário bruto inicial (R$)" value={rascunho.salarioBruto} onChange={v=>upd("salarioBruto",v)} hint="Valor-base. Se já houver reajustes no histórico com data até hoje, eles prevalecem sobre este valor nos cálculos."/>
               <div className="grid grid-cols-2 gap-3">
                 <Inp label="Dia pagamento" type="number" value={rascunho.pagamentoDia} onChange={v=>upd("pagamentoDia",Number(v))}/>
                 <Inp label="Dia adiantamento" type="number" value={rascunho.adiantamentoDia} onChange={v=>upd("adiantamentoDia",Number(v))}/>
@@ -2860,7 +3096,7 @@ function TelaConfig({ config, setConfig, dark, setDark }: {
                 <Campo label="Empresa" value={config.empresa}/>
                 <Campo label="Cargo" value={config.cargo}/>
                 <Campo label="Admissão" value={formatarData(config.admissao)}/>
-                <Campo label="Salário Bruto (vigente)" value={(()=>{const v=salarioBrutoNaData(config,hojeStr());return v?`R$ ${v.toLocaleString("pt-BR",{minimumFractionDigits:2})}`:"";})()}/>
+                <Campo label="Salário Bruto (vigente)" value={(()=>{const v=salarioBrutoNaData(config,hojeStr());return v?`R$ ${v.toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})}`:"";})()}/>
                 <Campo label="Dia Pagamento" value={config.pagamentoDia?`Dia ${config.pagamentoDia}`:""}/>
                 <Campo label="Dia Adiantamento" value={config.adiantamentoDia?`Dia ${config.adiantamentoDia}`:""}/>
                 <Campo label="Adicional HE" value={`${config.adicionalHE}%`}/>
@@ -2888,7 +3124,7 @@ function TelaConfig({ config, setConfig, dark, setDark }: {
                 <div key={h.id} className={`flex justify-between items-start p-3 rounded-xl ${dark?"bg-slate-700/40":"bg-slate-50"}`}>
                   <div>
                     <p className={`text-sm font-medium ${dark?"text-white":"text-slate-800"}`}>
-                      R$ {Number(h.valor).toLocaleString("pt-BR",{minimumFractionDigits:2})}
+                      R$ {Number(h.valor).toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})}
                     </p>
                     <p className="text-xs text-slate-500">A partir de {h.dataInicio.split("-").reverse().join("/")}</p>
                     {h.obs && <p className="text-xs text-slate-500">{h.obs}</p>}
@@ -2912,7 +3148,7 @@ function TelaConfig({ config, setConfig, dark, setDark }: {
                 <p className="text-xs text-slate-400">Registre o novo salário e a data a partir da qual ele passa a valer. A partir dessa data, os cálculos e novos pagamentos usarão automaticamente esse valor.</p>
                 <div className="grid grid-cols-2 gap-3">
                   <Inp label="Válido a partir de" type="date" value={formHist.dataInicio} onChange={v=>setFormHist(p=>({...p,dataInicio:v}))}/>
-                  <Inp label="Salário bruto (R$)" type="number" value={formHist.valor} onChange={v=>setFormHist(p=>({...p,valor:v}))}/>
+                  <MoneyInp label="Salário bruto (R$)" value={formHist.valor} onChange={v=>setFormHist(p=>({...p,valor:v}))}/>
                 </div>
                 <Inp label="Observação (opcional)" value={formHist.obs} onChange={v=>setFormHist(p=>({...p,obs:v}))} placeholder="Ex: Reajuste por mérito"/>
                 <button
@@ -3082,13 +3318,14 @@ function TelaConfig({ config, setConfig, dark, setDark }: {
           {editando ? (
             <div className="space-y-3">
               <div className="grid grid-cols-2 gap-3">
-                <Inp label="Vale Transporte (R$)" type="number" value={rascunho.descontoVT} onChange={v=>upd("descontoVT",v)} placeholder="0,00"/>
-                <Inp label="Vale Alimentação (R$)" type="number" value={rascunho.descontoVA} onChange={v=>upd("descontoVA",v)} placeholder="0,00"/>
-                <Inp label="Vale Refeição (R$)" type="number" value={rascunho.descontoVR} onChange={v=>upd("descontoVR",v)} placeholder="0,00"/>
-                <Inp label="Plano de Saúde (R$)" type="number" value={rascunho.descontoPlanoSaude} onChange={v=>upd("descontoPlanoSaude",v)} placeholder="0,00"/>
-                <Inp label="Plano Odontológico (R$)" type="number" value={rascunho.descontoPlanoOdonto} onChange={v=>upd("descontoPlanoOdonto",v)} placeholder="0,00"/>
-                <Inp label="Outros descontos (R$)" type="number" value={rascunho.descontoOutros} onChange={v=>upd("descontoOutros",v)} placeholder="0,00"/>
+                <MoneyInp label="Vale Transporte (R$)" value={rascunho.descontoVT} onChange={v=>upd("descontoVT",v)}/>
+                <MoneyInp label="Vale Alimentação (R$)" value={rascunho.descontoVA} onChange={v=>upd("descontoVA",v)}/>
+                <MoneyInp label="Vale Refeição (R$)" value={rascunho.descontoVR} onChange={v=>upd("descontoVR",v)}/>
+                <MoneyInp label="Plano de Saúde (R$)" value={rascunho.descontoPlanoSaude} onChange={v=>upd("descontoPlanoSaude",v)}/>
+                <MoneyInp label="Plano Odontológico (R$)" value={rascunho.descontoPlanoOdonto} onChange={v=>upd("descontoPlanoOdonto",v)}/>
+                <MoneyInp label="Outros descontos (R$)" value={rascunho.descontoOutros} onChange={v=>upd("descontoOutros",v)}/>
               </div>
+              <Inp label="Adiantamento (% do salário)" type="number" value={rascunho.adiantamentoPercentual ?? ""} onChange={v=>upd("adiantamentoPercentual",v===""?undefined:Number(v))} hint="Usado para pré-preencher novo adiantamento quando não houver um anterior."/>
               {(Number(rascunho.descontoOutros)>0) && (
                 <div className="flex flex-col gap-1">
                   <label className="text-xs font-medium text-slate-400 uppercase tracking-wide">Descrição dos outros descontos</label>
@@ -3103,7 +3340,7 @@ function TelaConfig({ config, setConfig, dark, setDark }: {
                 return (
                   <div className="flex justify-between py-2 px-3 rounded-xl bg-red-500/10 border border-red-500/20 mt-2">
                     <span className="text-sm text-red-300 font-semibold">Total descontos fixos</span>
-                    <span className="font-mono font-bold text-red-400">- R$ {total.toLocaleString("pt-BR",{minimumFractionDigits:2})}</span>
+                    <span className="font-mono font-bold text-red-400">- R$ {total.toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})}</span>
                   </div>
                 );
               })()}
@@ -3131,12 +3368,12 @@ function TelaConfig({ config, setConfig, dark, setDark }: {
                   ].filter(i=>Number(i.v)>0).map((item,i)=>(
                     <div key={i} className="flex justify-between py-2 border-b border-slate-700/30 last:border-0">
                       <span className="text-sm text-slate-400">{item.l}</span>
-                      <span className="font-mono font-bold text-red-400">- R$ {Number(item.v).toLocaleString("pt-BR",{minimumFractionDigits:2})}</span>
+                      <span className="font-mono font-bold text-red-400">- R$ {Number(item.v).toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})}</span>
                     </div>
                   ))}
                   <div className="flex justify-between py-2 px-3 rounded-xl bg-red-500/10 border border-red-500/20 mt-1">
                     <span className="text-sm text-red-300 font-semibold">Total</span>
-                    <span className="font-mono font-bold text-red-400">- R$ {totalDescontosFixos(config).toLocaleString("pt-BR",{minimumFractionDigits:2})}</span>
+                    <span className="font-mono font-bold text-red-400">- R$ {totalDescontosFixos(config).toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})}</span>
                   </div>
                 </>
               )}
@@ -3420,8 +3657,8 @@ export default function MeuPonto() {
         {aba==="ponto" && <TelaPonto config={config} registros={registros} setRegistros={setRegistros} periodos={periodos} dark={dark}/>}
         {aba==="financeiro" && <TelaFinanceiro config={config} registros={registros} financeiro={financeiro} setFinanceiro={setFinanceiro} periodos={periodos} dark={dark}/>}
         {aba==="relatorio" && <TelaRelatorio config={config} registros={registros} setRegistros={setRegistros} periodos={periodos} setPeriodos={setPeriodos} financeiro={financeiro} dark={dark} filtroInicial={filtroRelatorio}/>}
-        {aba==="ferias" && <TelaFerias config={config} ferias={ferias} setFerias={setFerias} dark={dark}/>}
-        {aba==="decimo" && <TelaDecimoTerceiro config={config} dark={dark}/>}
+        {aba==="ferias" && <TelaFerias config={config} ferias={ferias} setFerias={setFerias} financeiro={financeiro} dark={dark}/>}
+        {aba==="decimo" && <TelaDecimoTerceiro config={config} financeiro={financeiro} setFinanceiro={setFinanceiro} dark={dark}/>}
         {aba==="config" && <TelaConfig config={config} setConfig={setConfig} dark={dark} setDark={setDark}/>}
         {aba==="backup" && <TelaBackup config={config} setConfig={setConfig} registros={registros} setRegistros={setRegistros} financeiro={financeiro} setFinanceiro={setFinanceiro} ferias={ferias} setFerias={setFerias} periodos={periodos} setPeriodos={setPeriodos} dark={dark}/>}
       </main>
