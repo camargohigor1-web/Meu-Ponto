@@ -26,6 +26,7 @@ interface Recebimento {
   dataRecebimento: string;
   competencia: string;
   tipo: TipoRecebimento;
+  tipoManual?: boolean;
   obs?: string;
   parcelaDecimo?: "1a" | "2a";
   salario: string;
@@ -1396,9 +1397,25 @@ function infoTipo(tipo: TipoRecebimento) {
   return TIPOS_RECEITA.find(t=>t.value===tipo) || TIPOS_RECEITA[TIPOS_RECEITA.length-1];
 }
 function textoObsRec(r: Recebimento): string {
-  return [r.obs, r.acrescimosObs, r.outrosObs].filter(Boolean).join(" ");
+  const partes = [r.obs, r.acrescimosObs, r.outrosObs].map(v=>(v||"").trim()).filter(Boolean);
+  const unicas: string[] = [];
+  for (const parte of partes) {
+    const norm = parte.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9/]+/g," ").trim();
+    const duplicada = unicas.some(u=>{
+      const un = u.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9/]+/g," ").trim();
+      if (un === norm || un.includes(norm) || norm.includes(un)) return true;
+      // "Décimo terceiro 1/2" x "Décimo terceiro. Parcela 1/2"
+      const parcela = (t:string)=>/1\s*\/\s*2/.test(t)?"1/2":/2\s*\/\s*2/.test(t)?"2/2":"";
+      return /decimo terceiro/.test(un) && /decimo terceiro/.test(norm) && parcela(un) !== "" && parcela(un) === parcela(norm);
+    });
+    if (!duplicada) unicas.push(parte);
+  }
+  return unicas.join(" · ");
 }
 function tipoEfetivoRec(r: Recebimento): TipoRecebimento {
+  // Tipo gravado explicitamente pelo usuário prevalece sobre a
+  // classificação legada por observação.
+  if (r.tipoManual) return r.tipo;
   if (r.tipo !== "pagamento" && r.tipo !== "adiantamento") return r.tipo;
   const obs = textoObsRec(r).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
   if (/decimo terceiro|13\s*[ºo°]|13o salario/.test(obs)) return "decimo_terceiro";
@@ -1412,7 +1429,7 @@ function classificarRec(r: Recebimento): {tipo: TipoRecebimento; recorrente: num
   if (infoTipo(tipo).recorrente) return {tipo, recorrente: liquido, extra: 0, liquido};
   // Lançamento antigo misto: salário + extra em "Outros acréscimos" com observação.
   // Separa só o acréscimo como extra, sem alterar o dado salvo.
-  if ((r.tipo === "pagamento" || r.tipo === "adiantamento") && parseValor(r.salario) > 0 && parseValor(r.acrescimos) > 0) {
+  if (!r.tipoManual && (r.tipo === "pagamento" || r.tipo === "adiantamento") && parseValor(r.salario) > 0 && parseValor(r.acrescimos) > 0) {
     const extra = Math.min(parseValor(r.acrescimos), Math.max(liquido, 0));
     return {tipo, recorrente: liquido - extra, extra, liquido};
   }
@@ -1544,13 +1561,15 @@ function TelaFinanceiro({ config, registros, financeiro, setFinanceiro, periodos
     const tipoEditavel = classe.recorrente !== 0 && classe.extra !== 0 ? r.tipo : tipoEfetivoRec(r);
     const editavel: Omit<Recebimento,"id"> = {
       dataRecebimento: r.dataRecebimento, competencia: r.competencia, tipo: tipoEditavel,
-      obs: r.obs || "", parcelaDecimo: r.parcelaDecimo,
-      salario: r.salario, horaExtra: r.horaExtra||"",
-      acrescimos: r.acrescimos||"", acrescimosObs: r.acrescimosObs||"",
+      // Observação antiga (obs/acrescimosObs/outrosObs) vira um campo só,
+      // editável e preservado, sem duplicar no texto exibido.
+      obs: textoObsRec(r), parcelaDecimo: r.parcelaDecimo,
+      salario: r.salario||"", horaExtra: r.horaExtra||"",
+      acrescimos: r.acrescimos||"", acrescimosObs: "",
       adiantamento: r.adiantamento||"",
-      inss: r.inss, irrf: r.irrf, vt: r.vt, va: r.va||"", vr: r.vr,
+      inss: r.inss||"", irrf: r.irrf||"", vt: r.vt||"", va: r.va||"", vr: r.vr||"",
       planoSaude: r.planoSaude||"", planoOdonto: r.planoOdonto||"",
-      outros: r.outros, outrosObs: r.outrosObs||""
+      outros: r.outros||"", outrosObs: ""
     };
     setForm(editavel);
     setFormInicial(JSON.stringify(editavel));
@@ -1569,7 +1588,13 @@ function TelaFinanceiro({ config, registros, financeiro, setFinanceiro, periodos
     && (form.tipo!=="decimo_terceiro" || !r.parcelaDecimo || !form.parcelaDecimo || r.parcelaDecimo===form.parcelaDecimo));
   function salvar() {
     if (!formValido) return;
-    const limpo: Omit<Recebimento,"id"> = {...form};
+    const limpo: Omit<Recebimento,"id"> = {...form, tipoManual: true};
+    // Firestore rejeita valores undefined (ex.: parcelaDecimo fora do 13º)
+    // e o erro síncrono do setDoc derrubava a tela ao atualizar.
+    (Object.keys(limpo) as (keyof typeof limpo)[]).forEach(k=>{
+      if (limpo[k] === undefined) delete limpo[k];
+    });
+    if (limpo.tipo !== "decimo_terceiro") delete limpo.parcelaDecimo;
     camposMonetarios.forEach(c=>{
       const v = parseValor(limpo[c] as string);
       (limpo as Record<string,unknown>)[c] = v ? v.toFixed(2) : "";

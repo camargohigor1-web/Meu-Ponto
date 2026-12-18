@@ -66,7 +66,7 @@ export function useFirestoreSync<T>(
             return s ? (JSON.parse(s) as T) : init;
           } catch { return init; }
         })();
-        setDoc(ref, { value: local }).catch(() => {});
+        setDoc(ref, { value: JSON.parse(JSON.stringify(local)) }).catch(() => {});
         setVal(local);
       }
       initialized.current = true;
@@ -89,7 +89,8 @@ export function useFirestoreSync<T>(
   useEffect(() => {
     if (!uid || !initialized.current) return;
     const ref = doc(db, "users", uid, "data", key);
-    setDoc(ref, { value: debouncedVal }, { merge: true }).catch(() => {});
+    // JSON round-trip remove undefined, que o Firestore rejeita com erro síncrono.
+    try { setDoc(ref, { value: JSON.parse(JSON.stringify(debouncedVal)) }, { merge: true }).catch(() => {}); } catch {}
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [debouncedVal, uid, key]);
 
