@@ -45,7 +45,7 @@ interface Recebimento {
   outrosObs: string;
 }
 interface Notificacao { id: number; label: string; horario: string; antecedencia: number; ativa: boolean; mensagem: string; }
-interface FeriasRegistro { id: number; inicio: string; fim: string; obs: string; valorRecebido?: string; }
+interface FeriasRegistro { id: number; inicio: string; fim: string; obs: string; valorRecebido?: string; naoDescontarSaldo?: boolean; }
 interface SalarioHistorico { id: number; dataInicio: string; valor: string; obs: string; }
 interface DecimoTerceiroPagamento { id: number; data: string; parcela: "1a" | "2a"; valor: string; obs: string; }
 interface EscalaVersao { vigencia: string; dias: number[]; entrada: string; saidaAlmoco: string; voltaAlmoco: string; saida: string; almocoDuracao: number;
@@ -2807,7 +2807,7 @@ function TelaFerias({ config, ferias, setFerias, financeiro, dark }: {
   setFerias: React.Dispatch<React.SetStateAction<{historico:FeriasRegistro[]}>>;
   financeiro: {recebimentos:Recebimento[]}; dark: boolean;
 }) {
-  const [form, setForm] = useState({inicio:"",fim:"",obs:"",valorRecebido:""});
+  const [form, setForm] = useState({inicio:"",fim:"",obs:"",valorRecebido:"",naoDescontarSaldo:false});
   const [show, setShow] = useState(false);
   const [editandoId, setEditandoId] = useState<number|null>(null);
   const admissao=config.admissao?new Date(config.admissao):null;
@@ -2821,12 +2821,12 @@ function TelaFerias({ config, ferias, setFerias, financeiro, dark }: {
     iniP=new Date(admissao); iniP.setFullYear(admissao.getFullYear()+periodos);
     fimP=new Date(iniP); fimP.setFullYear(iniP.getFullYear()+1);
   }
-  const diasTirados=(ferias.historico||[]).reduce((a,f)=>a+Math.round((new Date(f.fim).getTime()-new Date(f.inicio).getTime())/(1000*60*60*24))+1,0);
+  const diasTirados=(ferias.historico||[]).filter(f=>!f.naoDescontarSaldo).reduce((a,f)=>a+Math.round((new Date(f.fim).getTime()-new Date(f.inicio).getTime())/(1000*60*60*24))+1,0);
   const diasDisp=Math.max(0,diasAdq-diasTirados);
   const bruto=salarioBrutoNaData(config, hojeStr());
   const inss=calcINSS(bruto), irrf=calcIRRF(bruto,inss), liq=salarioLiquido(config);
   const valorFerias=liq+(liq/3);
-  const recebidoHistorico=(ferias.historico||[]).reduce((acc,f)=>acc+parseValor(f.valorRecebido),0);
+  const recebidoHistorico=(ferias.historico||[]).filter(f=>!f.naoDescontarSaldo).reduce((acc,f)=>acc+parseValor(f.valorRecebido),0);
   const recebidoFinanceiro=(financeiro.recebimentos||[])
     .filter(r=>tipoEfetivoRec(r)==="ferias")
     .filter(r=>!(ferias.historico||[]).some(f=>f.valorRecebido && Math.abs(parseValor(f.valorRecebido)-classificarRec(r).extra)<0.01 && (r.competencia===(f.inicio||"").slice(0,7) || r.dataRecebimento>=(f.inicio||"") && r.dataRecebimento<=(f.fim||"9999-12-31"))))
@@ -2835,13 +2835,13 @@ function TelaFerias({ config, ferias, setFerias, financeiro, dark }: {
   const valorRestante=Math.max(0,valorFerias-valorRecebido);
 
   function abrirNovo() {
-    setForm({inicio:"",fim:"",obs:"",valorRecebido:""});
+    setForm({inicio:"",fim:"",obs:"",valorRecebido:"",naoDescontarSaldo:false});
     setEditandoId(null);
     setShow(true);
   }
 
   function abrirEdicao(f: FeriasRegistro) {
-    setForm({inicio:f.inicio,fim:f.fim,obs:f.obs||"",valorRecebido:f.valorRecebido||""});
+    setForm({inicio:f.inicio,fim:f.fim,obs:f.obs||"",valorRecebido:f.valorRecebido||"",naoDescontarSaldo:!!f.naoDescontarSaldo});
     setEditandoId(f.id);
     setShow(true);
   }
@@ -2859,7 +2859,7 @@ function TelaFerias({ config, ferias, setFerias, financeiro, dark }: {
     });
     setShow(false);
     setEditandoId(null);
-    setForm({inicio:"",fim:"",obs:"",valorRecebido:""});
+    setForm({inicio:"",fim:"",obs:"",valorRecebido:"",naoDescontarSaldo:false});
   }
 
   return (
@@ -2910,7 +2910,8 @@ function TelaFerias({ config, ferias, setFerias, financeiro, dark }: {
             <div className="flex justify-between items-start gap-3">
               <div><p className={`font-medium ${dark?"text-white":"text-slate-700"}`}>{formatarData(f.inicio)} → {formatarData(f.fim)}</p>
               {f.valorRecebido&&<p className="text-xs text-emerald-400 mt-0.5">Recebido: R$ {Number(f.valorRecebido).toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})}</p>}
-              {f.obs&&<p className="text-xs text-slate-400 mt-0.5">{f.obs}</p>}</div>
+              {f.obs&&<p className="text-xs text-slate-400 mt-0.5">{f.obs}</p>}
+              {f.naoDescontarSaldo&&<p className="mt-1"><Badge color="gray">não desconta do saldo</Badge></p>}</div>
               <div className="flex items-center gap-2">
                 <Badge color="blue">{dias} dias</Badge>
                 <button onClick={()=>abrirEdicao(f)} className="text-slate-500 hover:text-blue-400 transition-colors p-1">
@@ -2929,6 +2930,13 @@ function TelaFerias({ config, ferias, setFerias, financeiro, dark }: {
             <Inp label="Fim" type="date" value={form.fim} onChange={v=>setForm(p=>({...p,fim:v}))}/>
             <MoneyInp label="Valor recebido (R$)" value={form.valorRecebido} onChange={v=>setForm(p=>({...p,valorRecebido:v}))}/>
             <Inp label="Observação" value={form.obs} onChange={v=>setForm(p=>({...p,obs:v}))}/>
+            <label className={`flex items-start gap-2.5 cursor-pointer rounded-xl border p-3 ${dark?"border-slate-700 bg-slate-700/30":"border-slate-200 bg-slate-50"}`}>
+              <input type="checkbox" checked={form.naoDescontarSaldo} onChange={e=>setForm(p=>({...p,naoDescontarSaldo:e.target.checked}))} className="mt-0.5 h-4 w-4 accent-sky-500"/>
+              <span>
+                <span className={`block text-sm font-medium ${dark?"text-white":"text-slate-700"}`}>Não descontar do saldo (coletivas/zeradas)</span>
+                <span className="block text-xs text-slate-400 mt-0.5">Os dias e o valor recebido ficam no histórico, sem abater dos dias disponíveis nem da estimativa.</span>
+              </span>
+            </label>
             <div className="flex gap-3">
               <Btn onClick={salvarFerias} cls="flex-1" v="success">Salvar</Btn>
               <Btn v="secondary" onClick={()=>{setShow(false);setEditandoId(null);}} cls="flex-1">Cancelar</Btn>
